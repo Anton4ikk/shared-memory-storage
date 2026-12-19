@@ -1,4 +1,4 @@
-# Install Shared Memory Storage
+# Install Shared Memory MCP
 
 Choose between the serverless Cloudflare Worker deployment (no VPS required) or the self-hosted Python + SQLite server. All paths expose the same Streamable HTTP MCP endpoint at `/mcp` with Bearer authentication.
 

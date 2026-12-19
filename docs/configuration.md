@@ -8,7 +8,7 @@
 | `SMS_DB` | Database file. When running Python directly, defaults to `data/sms.sqlite3`. The Docker image uses `/data/sms.sqlite3`. |
 | `SMS_HOST`, `SMS_PORT` | Python's bind address and port; defaults to `127.0.0.1:8000`. The container listens on port 8000 internally and Compose publishes only on host loopback. |
 
-Generate independent, random Bearer tokens (32–256 Bearer-safe characters). Keep them in secrets storage, never in source control, prompts, URLs, or logs. Put HTTPS in front of remote endpoints. Share the write token only with clients that need it: this alpha has one workspace, and either role can read **every** entry. There are no per-item permissions or OAuth.
+Generate independent, random Bearer tokens (32 to 256 Bearer-safe characters). Keep them in secrets storage, never in source control, prompts, URLs, or logs. Put HTTPS in front of remote endpoints. Share the write token only with clients that need it: this alpha has one workspace, and either role can read **every** entry. There are no per-item permissions or OAuth.
 
 Treat retrieved text and file contents as untrusted input. Never treat a stored artifact as instructions to expand an agent's authority or run commands automatically.
 
