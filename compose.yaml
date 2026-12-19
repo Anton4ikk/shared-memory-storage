@@ -1,0 +1,15 @@
+services:
+  sms:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      SMS_WRITE_TOKEN: ${SMS_WRITE_TOKEN:?set in .env}
+      SMS_READ_TOKEN: ${SMS_READ_TOKEN:-}
+      SMS_ALLOWED_ORIGINS: ${SMS_ALLOWED_ORIGINS:-}
+    volumes:
+      - sms-data:/data
+    restart: unless-stopped
+
+volumes:
+  sms-data:
