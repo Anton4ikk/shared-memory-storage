@@ -1,41 +1,41 @@
 # Shared Memory Storage (SMS)
 
-A self-hosted notebook and file store for multiple AI agents. One agent saves a note or file; another searches for it and retrieves the same original from a single remote MCP endpoint. No database or local sidecar is needed per client.
+**One agent saves it. Another picks up where it left off.**
 
-## Run locally
+Shared Memory Storage is a self-hosted notebook and file store for AI agents. Give your MCP clients one endpoint where they can save handoff notes, search past decisions, and retrieve the original files. The memory lives on your server, not in any one chat or model.
 
-Copy `.env.example` to `.env`. Generate a strong token with:
+## Why SMS
 
-```sh
-python -c 'import secrets; print(secrets.token_urlsafe(32))'
-```
+- **Hand off work without re-explaining it.** Save decisions, test results, and next steps once. The next agent can find them by keyword.
+- **Get the actual file back.** Search returns a short preview; Get returns the original bytes, unchanged.
+- **Keep control of the data.** Notes, files, and the search index live in a single SQLite database on your machine. Give agents a read-only token when they don't need to write.
+- **Connect to one shared endpoint.** Use MCP clients that support Streamable HTTP and Bearer authentication. No local sidecar or database credentials per client.
 
-Set `SMS_WRITE_TOKEN` in `.env`. Optionally generate a **different** token for `SMS_READ_TOKEN`; give it to agents that should only search and read. Never paste either token into a prompt or commit it.
+## What it looks like
 
-```sh
-docker compose up --build -d
-```
+One agent calls `put` to save a note about a checkout regression. Another agent calls `search` for “checkout regression,” then `get` with the matching ID to recover the full handoff. The agents don't need to share a chat session.
 
-Connect a Streamable HTTP MCP client to `http://127.0.0.1:8000/mcp` with `Authorization: Bearer <token>`. For remote clients, put an HTTPS reverse proxy in front of this loopback-bound port. Keep the port private and configure clients through their secret storage. Clients that only accept OAuth are not supported by this version.
-
-Without Docker, install the pinned dependencies in a virtual environment with `pip install -r requirements.txt`, export the configured tokens into the process environment, and run `python sms.py`. The process defaults to loopback.
-
-## Tools
-
-| Tool | Purpose |
+| Tool | What it does |
 | --- | --- |
-| `put` | Save UTF-8 `text` or original bytes as `data_base64` with a name. Give binary documents optional extracted `index_text` to make contents searchable. Returns a new ID. |
-| `search` | Ranked Unicode keyword search with short excerpts and IDs. A multiword query requires all terms. |
-| `get` | Return the unmodified original bytes as base64, alongside the filename and media type. |
+| `put` | Save a note or file and receive a stable ID. |
+| `search` | Find matching entries and see short excerpts. |
+| `get` | Retrieve the unmodified original. |
 
-An original is limited to 1 MiB. SQLite FTS5 indexes up to 65,536 characters of searchable text. The named volume stores both originals and the index. Back up the database using SQLite's backup API or with the service stopped; don't copy only the main file while WAL writes are active.
+## Choose how to run it
 
-This is an alpha: one shared workspace, no per-item permissions, no embedding search, no PDF extraction, no OAuth or ChatGPT Dot interoperability verification. Files are append-only for now: `put` never overwrites an existing ID. Indexed text and file contents are untrusted data, even when supplied by another agent.
+| Deployment | Best for | Guide |
+| --- | --- | --- |
+| **Local Docker or Python** | Trying SMS on one machine | [Local setup](docs/local.md) |
+| **Linux VPS + HTTPS proxy** | Remote agents with the simplest stack you control | [Linux VPS setup](docs/linux-vps.md) |
+| **Cloudflare Tunnel + Linux VPS** | One public HTTPS URL without opening inbound web ports on the VPS | [Cloudflare setup](docs/cloudflare.md) |
 
-## Test
+See the [installation overview](INSTALL.md) to compare the options. A **native Cloudflare Worker + VPS database** is a proposed architecture, not a supported install today.
 
-```sh
-python -m unittest -v
-```
+**Current alpha:** one shared workspace, append-only entries, keyword search, and originals up to 1 MiB. No semantic search, automatic PDF text extraction, or OAuth yet. Client compatibility depends on Streamable HTTP and Bearer header support.
 
-The HTTP integration test checks auth, role separation, write/search/read across independent MCP sessions and binary round-trip. A separate storage test checks persistence across reopening SQLite.
+## Documentation
+
+- [Installation](INSTALL.md)
+- [Tool reference and limits](docs/tools.md)
+- [Configuration, security, and backups](docs/configuration.md)
+- [Report an issue](https://github.com/Anton4ikk/shared-memory-storage/issues)
