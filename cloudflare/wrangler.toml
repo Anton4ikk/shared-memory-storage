@@ -1,0 +1,22 @@
+name = "sms-mcp"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sms-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "sms-storage"
+
+[vars]
+# Optional limit overrides (defaults shown):
+# SMS_MAX_BYTES = "1048576"
+# SMS_INLINE_MAX_BYTES = "65536"
+# SMS_D1_WARN_BYTES = "367001600"
+# SMS_D1_MAX_BYTES = "471859200"
+# SMS_R2_WARN_BYTES = "1610612736"
+# SMS_R2_MAX_BYTES = "2147483648"
+# SMS_ALLOWED_ORIGINS = ""
