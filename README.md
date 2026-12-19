@@ -3,6 +3,7 @@
 [![Transport: Streamable HTTP + Local stdio](https://img.shields.io/badge/transport-HTTP%20%2B%20stdio%20E2E-blue.svg)](docs/local-stdio-e2e.md)
 [![Tools: 4](https://img.shields.io/badge/tools-4-informational.svg)](docs/tools.md)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-limits)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 **One agent saves it. Another picks up where it left off.**
 
@@ -119,3 +120,7 @@ All three run on your own infrastructure, speak the same MCP transports, and pro
 * [Configuration, security, and backups](docs/configuration.md)
 
 Found a bug or have an idea? Open an issue in the [issue tracker](https://github.com/Anton4ikk/shared-memory-storage/issues).
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE), copyright (c) 2026 Anton Bazhenov.
