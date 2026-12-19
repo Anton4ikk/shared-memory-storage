@@ -1,0 +1,18 @@
+{
+  "name": "shared-memory-storage-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local stdio MCP client for Shared Memory MCP with optional fail-closed E2E encryption and HMAC blind index search.",
+  "bin": {
+    "sms-stdio": "./src/stdio.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/stdio.mjs",
+    "keygen": "node src/keygen.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
