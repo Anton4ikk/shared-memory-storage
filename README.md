@@ -1,9 +1,9 @@
 # Shared Memory MCP
 
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Transport: Streamable HTTP](https://img.shields.io/badge/transport-Streamable%20HTTP-blue.svg)](docs/tools.md)
 [![Tools: 4](https://img.shields.io/badge/tools-4-informational.svg)](docs/tools.md)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-limits)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 **One agent saves it. Another picks up where it left off.**
 
