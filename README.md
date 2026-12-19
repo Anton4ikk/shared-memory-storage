@@ -23,10 +23,12 @@ One agent calls `put` to save a note about a checkout regression. Another agent 
 
 ## Choose how to run it
 
+**Start with one Linux VPS.** Run the MCP server and SQLite together, and expose only the HTTPS proxy. No Worker or separate database server is needed.
+
 | Deployment | Best for | Guide |
 | --- | --- | --- |
 | **Local Docker or Python** | Trying SMS on one machine | [Local setup](docs/local.md) |
-| **Linux VPS + HTTPS proxy** | Remote agents with the simplest stack you control | [Linux VPS setup](docs/linux-vps.md) |
+| **Linux VPS + HTTPS proxy (recommended for remote access)** | One machine for MCP, SQLite, and HTTPS | [Linux VPS setup](docs/linux-vps.md) |
 | **Cloudflare Tunnel + Linux VPS** | One public HTTPS URL without opening inbound web ports on the VPS | [Cloudflare setup](docs/cloudflare.md) |
 
 See the [installation overview](INSTALL.md) to compare the options. A **native Cloudflare Worker + VPS database** is a proposed architecture, not a supported install today.

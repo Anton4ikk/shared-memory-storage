@@ -1,5 +1,7 @@
 # Install Shared Memory Storage
 
+For remote clients, start with the [single Linux VPS setup](docs/linux-vps.md). It needs one host and one HTTPS endpoint; the database stays on disk next to the server.
+
 All supported paths run the same Python MCP server and keep a SQLite database on the machine running it. All expose the same three tools via Streamable HTTP at `/mcp`.
 
 | Path | Endpoint | Where data lives |

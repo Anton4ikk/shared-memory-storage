@@ -1,6 +1,8 @@
 # Cloudflare HTTPS endpoint + Linux VPS
 
-## Recommended first rollout: Tunnel to the existing MCP server
+## Alternative: Tunnel to the existing MCP server
+
+Start with the [single Linux VPS and HTTPS proxy](linux-vps.md) unless you specifically want to keep inbound web ports closed. This path replaces the public-facing proxy with Cloudflare Tunnel.
 
 ```text
 Agent → Cloudflare HTTPS → Cloudflare Tunnel → Python MCP on VPS → SQLite on VPS disk
