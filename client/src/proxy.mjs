@@ -1,0 +1,416 @@
+import {
+  E2E_MEDIA_TYPE,
+  MAX_INDEX_CHARS,
+  buildBlindIndex,
+  buildBlindSearchQuery,
+  decryptEnvelope,
+  deriveKeys,
+  encryptEnvelope,
+  extractSnippet,
+  isE2eEnvelope,
+  isTextMediaType,
+  makeNeutralName,
+} from "./crypto.mjs";
+import { RemoteMcpClient } from "./remote.mjs";
+
+const HEX_ID_PATTERN = /^[a-f0-9]{32}$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export const TOOLS = [
+  {
+    name: "put",
+    description:
+      "Save UTF-8 text or original file bytes. Optional index_text is searchable for binary files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 255,
+          description: "Short human-readable name for the note or file.",
+        },
+        text: {
+          type: "string",
+          description: "UTF-8 text content. Provide either text or data_base64.",
+        },
+        data_base64: {
+          type: "string",
+          description: "Standard base64 encoded file bytes. Provide either text or data_base64.",
+        },
+        media_type: {
+          type: "string",
+          maxLength: 127,
+          description: "Optional MIME media type (printable ASCII).",
+        },
+        index_text: {
+          type: "string",
+          maxLength: MAX_INDEX_CHARS,
+          description: "Optional searchable text indexed for keyword search (useful for binary files).",
+        },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "search",
+    description:
+      "Find saved files and notes by words. Returns matching IDs and short snippets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description: "1 to 16 search words.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 25,
+          default: 10,
+          description: "Maximum number of results to return (1 to 25).",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get",
+    description:
+      "Return the unchanged original as base64 with its name and media type.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          pattern: "^[a-f0-9]{32}$",
+          description: "32-character lowercase hex entry ID.",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "stats",
+    description:
+      "Return stored item counts, D1 and R2 payload sizes, and configured storage limits.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+];
+
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPrintableAscii(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 32 || code > 126) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeStrictBase64ToBuffer(input) {
+  if (typeof input !== "string" || input.length % 4 !== 0 || !BASE64_PATTERN.test(input)) {
+    throw new Error("data_base64 must contain valid standard base64.");
+  }
+  const buf = Buffer.from(input, "base64");
+  if (buf.toString("base64") !== input) {
+    throw new Error("data_base64 must contain valid standard base64.");
+  }
+  return buf;
+}
+
+/**
+ * Validates environment configuration.
+ * Fail-closed: if SMS_E2E_KEY is present in env at all (even empty or whitespace),
+ * it MUST be valid key material or startup throws and refuses to run.
+ */
+export function loadConfigFromEnv(env = process.env) {
+  const rawUrl = typeof env.SMS_URL === "string" ? env.SMS_URL.trim() : "";
+  if (!rawUrl) {
+    throw new Error("SMS_URL environment variable is required.");
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error("SMS_URL must be a valid http:// or https:// URL.");
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error("SMS_URL must use http:// or https://.");
+  }
+
+  const token = typeof env.SMS_TOKEN === "string" ? env.SMS_TOKEN.trim() : "";
+  if (!token) {
+    throw new Error("SMS_TOKEN environment variable is required.");
+  }
+
+  const hasE2eKeyVar =
+    Object.prototype.hasOwnProperty.call(env, "SMS_E2E_KEY") && env.SMS_E2E_KEY !== undefined;
+
+  if (!hasE2eKeyVar) {
+    return {
+      url: rawUrl,
+      token,
+      mode: "plaintext",
+      keys: null,
+    };
+  }
+
+  const keys = deriveKeys(env.SMS_E2E_KEY);
+  return {
+    url: rawUrl,
+    token,
+    mode: "e2e",
+    keys,
+  };
+}
+
+export class SharedMemoryProxy {
+  constructor({ url, token, mode, keys, fetchImpl }) {
+    this.mode = mode;
+    this.keys = keys || null;
+    this.remote = new RemoteMcpClient({ url, token, fetchImpl });
+
+    if (this.mode === "e2e" && (!this.keys?.encKey || !this.keys?.idxKey)) {
+      throw new Error("E2E mode requires valid derived encryption and index keys.");
+    }
+  }
+
+  static fromEnv(env = process.env, { fetchImpl } = {}) {
+    const config = loadConfigFromEnv(env);
+    return new SharedMemoryProxy({ ...config, fetchImpl });
+  }
+
+  async callTool(name, args = {}) {
+    if (typeof args !== "object" || args === null || Array.isArray(args)) {
+      throw new Error("Tool arguments must be an object.");
+    }
+
+    switch (name) {
+      case "put":
+        return this.put(args);
+      case "search":
+        return this.search(args);
+      case "get":
+        return this.get(args);
+      case "stats":
+        return this.stats(args);
+      default:
+        throw new Error(`Unknown tool: ${String(name)}`);
+    }
+  }
+
+  async put(args) {
+    if (this.mode !== "e2e") {
+      return this.remote.callTool("put", args);
+    }
+
+    const name = args.name;
+    if (
+      typeof name !== "string" ||
+      name.length < 1 ||
+      name.length > 255 ||
+      name.trim().length === 0 ||
+      hasControlChars(name)
+    ) {
+      throw new Error("Provide a non-empty name without control characters.");
+    }
+
+    const hasText = args.text !== undefined && args.text !== null;
+    const hasBase64 = args.data_base64 !== undefined && args.data_base64 !== null;
+    if (hasText === hasBase64) {
+      throw new Error("Provide exactly one of text or data_base64.");
+    }
+
+    let rawData;
+    let defaultMediaType;
+    if (hasText) {
+      if (typeof args.text !== "string") {
+        throw new Error("text must be a string.");
+      }
+      rawData = Buffer.from(args.text, "utf8");
+      defaultMediaType = "text/plain; charset=utf-8";
+    } else {
+      if (typeof args.data_base64 !== "string") {
+        throw new Error("data_base64 must be a string.");
+      }
+      rawData = decodeStrictBase64ToBuffer(args.data_base64);
+      defaultMediaType = "application/octet-stream";
+    }
+
+    let realMediaType = defaultMediaType;
+    if (args.media_type !== undefined && args.media_type !== null) {
+      if (
+        typeof args.media_type !== "string" ||
+        args.media_type.length === 0 ||
+        args.media_type.length > 127 ||
+        !isPrintableAscii(args.media_type)
+      ) {
+        throw new Error("media_type must be printable ASCII.");
+      }
+      realMediaType = args.media_type;
+    }
+
+    let indexSource = "";
+    if (args.index_text !== undefined && args.index_text !== null) {
+      if (typeof args.index_text !== "string" || args.index_text.length > MAX_INDEX_CHARS) {
+        throw new Error(`index_text must be a string of at most ${MAX_INDEX_CHARS} characters.`);
+      }
+      indexSource = args.index_text;
+    } else if (hasText) {
+      indexSource = args.text;
+    }
+
+    const blindIndex = buildBlindIndex([name, indexSource], this.keys.idxKey, MAX_INDEX_CHARS);
+    const envelope = encryptEnvelope(
+      { name, media_type: realMediaType, data: rawData },
+      this.keys.encKey,
+    );
+
+    const remoteResult = await this.remote.callTool("put", {
+      name: makeNeutralName(),
+      media_type: E2E_MEDIA_TYPE,
+      data_base64: envelope.toString("base64"),
+      index_text: blindIndex,
+    });
+
+    const out = {
+      id: remoteResult.id,
+      name,
+      media_type: realMediaType,
+      bytes: rawData.byteLength,
+      encrypted: true,
+    };
+    if (remoteResult.storage !== undefined) {
+      out.storage = remoteResult.storage;
+    }
+    if (remoteResult.warning !== undefined) {
+      out.warning = remoteResult.warning;
+    }
+    return out;
+  }
+
+  async search(args) {
+    if (this.mode !== "e2e") {
+      return this.remote.callTool("search", args);
+    }
+
+    const { hashedQuery, queryTokens } = buildBlindSearchQuery(args.query, this.keys.idxKey);
+    const remoteArgs = { query: hashedQuery };
+    if (args.limit !== undefined && args.limit !== null) {
+      if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 25) {
+        throw new Error("limit must be an integer between 1 and 25.");
+      }
+      remoteArgs.limit = args.limit;
+    }
+
+    const remoteResult = await this.remote.callTool("search", remoteArgs);
+    const rawItems = Array.isArray(remoteResult?.items) ? remoteResult.items : [];
+
+    const items = [];
+    for (const item of rawItems) {
+      if (!item || typeof item.id !== "string" || !HEX_ID_PATTERN.test(item.id)) {
+        continue;
+      }
+      const fetched = await this.remote.callTool("get", { id: item.id });
+      const rawBytes = Buffer.from(fetched.data_base64 || "", "base64");
+      const decrypted = decryptEnvelope(rawBytes, this.keys.encKey);
+
+      let snippet = "";
+      if (isTextMediaType(decrypted.media_type)) {
+        snippet = extractSnippet(decrypted.data.toString("utf8"), queryTokens);
+      }
+
+      const outItem = {
+        id: item.id,
+        name: decrypted.name,
+        media_type: decrypted.media_type,
+        bytes: decrypted.data.byteLength,
+        snippet,
+        encrypted: true,
+      };
+      if (item.storage !== undefined) {
+        outItem.storage = item.storage;
+      } else if (fetched.storage !== undefined) {
+        outItem.storage = fetched.storage;
+      }
+      items.push(outItem);
+    }
+
+    return { items };
+  }
+
+  async get(args) {
+    if (this.mode !== "e2e") {
+      return this.remote.callTool("get", args);
+    }
+
+    const id = args.id;
+    if (typeof id !== "string" || !HEX_ID_PATTERN.test(id)) {
+      throw new Error("id must be a 32-character lowercase hex string.");
+    }
+
+    const remoteResult = await this.remote.callTool("get", { id });
+    const rawBytes = Buffer.from(remoteResult.data_base64 || "", "base64");
+
+    if (remoteResult.media_type === E2E_MEDIA_TYPE || isE2eEnvelope(rawBytes)) {
+      const decrypted = decryptEnvelope(rawBytes, this.keys.encKey);
+      const out = {
+        id: remoteResult.id,
+        name: decrypted.name,
+        media_type: decrypted.media_type,
+        bytes: decrypted.data.byteLength,
+        created_at: remoteResult.created_at,
+        data_base64: decrypted.data.toString("base64"),
+        encrypted: true,
+      };
+      if (remoteResult.storage !== undefined) {
+        out.storage = remoteResult.storage;
+      }
+      return out;
+    }
+
+    return remoteResult;
+  }
+
+  async stats() {
+    return this.remote.callTool("stats", {});
+  }
+}

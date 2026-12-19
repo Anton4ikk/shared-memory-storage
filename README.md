@@ -1,6 +1,6 @@
 # Shared Memory MCP
 
-[![Transport: Streamable HTTP](https://img.shields.io/badge/transport-Streamable%20HTTP-blue.svg)](docs/tools.md)
+[![Transport: Streamable HTTP + Local stdio](https://img.shields.io/badge/transport-HTTP%20%2B%20stdio%20E2E-blue.svg)](docs/local-stdio-e2e.md)
 [![Tools: 4](https://img.shields.io/badge/tools-4-informational.svg)](docs/tools.md)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-limits)
 
@@ -17,6 +17,7 @@ Shared Memory MCP is a self-hosted notebook and file store for AI agents. Give a
 * **Keep control of your data.** Run it serverless on Cloudflare (Worker, D1, and R2) or as a small Python and SQLite server on your own machine.
 * **One shared endpoint for every client.** Any MCP client with Streamable HTTP and Bearer auth can connect. No local sidecars, no database credentials per client.
 * **Separate read and write access.** Hand out a read-only token to agents that only need to look things up.
+* **Optional fail-closed E2E encryption.** Run the zero-dependency local stdio client with `SMS_E2E_KEY` to encrypt names, payloads, and search queries (AES-256-GCM + HMAC blind index) before traffic hits corporate TLS inspection or cloud storage.
 
 ---
 
@@ -45,6 +46,7 @@ Every option exposes the same Streamable HTTP MCP endpoint at `/mcp` with Bearer
 | **Linux VPS (Python)** | `sms.py` in Docker behind Caddy | SQLite on a Docker volume | Full self-hosting on one machine you control | [Linux VPS guide](docs/linux-vps.md) |
 | **Cloudflare Tunnel + VPS** | `sms.py` on your VPS | SQLite on a Docker volume | A public HTTPS URL without opening inbound ports | [Cloudflare Tunnel guide](docs/cloudflare.md) |
 | **Local** | Docker or plain Python | SQLite on local disk | Trying it out on one machine | [Local guide](docs/local.md) |
+| **Local stdio client (+ E2E)** | Zero-dependency Node.js 20+ proxy | Your remote Worker or VPS (ciphertext only in E2E mode) | Corporate networks with TLS inspection or client-side E2E encryption | [Local stdio & E2E guide](docs/local-stdio-e2e.md) |
 
 ---
 
@@ -69,6 +71,15 @@ docker compose up -d
 ```
 
 The server listens on `http://127.0.0.1:8000/mcp`. For remote clients, put HTTPS in front of it as described in the [Linux VPS guide](docs/linux-vps.md).
+
+### Local stdio client with E2E encryption
+
+```bash
+cd shared-memory-storage/client
+npm run keygen   # generate a 256-bit SMS_E2E_KEY
+```
+
+Point your MCP client at `client/src/stdio.mjs` with `SMS_URL`, `SMS_TOKEN`, and `SMS_E2E_KEY`. See the [Local stdio & E2E guide](docs/local-stdio-e2e.md) for client configs and the threat model.
 
 ---
 
@@ -103,6 +114,7 @@ All three run on your own infrastructure, speak the same MCP transports, and pro
 * [Linux VPS setup](docs/linux-vps.md): Docker and Caddy on your own server
 * [Cloudflare Tunnel setup](docs/cloudflare.md): Public HTTPS for a VPS without open ports
 * [Local setup](docs/local.md): Docker or Python on one machine
+* [Local stdio client & E2E encryption](docs/local-stdio-e2e.md): Zero-dependency stdio proxy with fail-closed AES-256-GCM and HMAC blind index search
 * [Tool reference and limits](docs/tools.md)
 * [Configuration, security, and backups](docs/configuration.md)
 
