@@ -4,7 +4,7 @@ The `client/` package is a zero-dependency Node.js (Node 20+) stdio MCP proxy fo
 
 It supports two modes on the same backend:
 
-* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, and `stats`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
+* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, `list`, and `stats`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
 * **Fail-closed E2E encrypted mode** (`SMS_E2E_KEY` set): encrypts entry names, media types, and payloads locally with AES-256-GCM before anything leaves your machine, and uses an HMAC-SHA256 Blind Index so keyword search keeps working without sending plaintext words over the network.
 
 ---

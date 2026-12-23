@@ -31,6 +31,7 @@ One agent calls `put` to save a note about a checkout regression. Later, another
 | `put` | Save a note or file and get back a stable ID. |
 | `search` | Find matching entries and see short excerpts. |
 | `get` | Retrieve the unmodified original. |
+| `list` | Cloudflare Worker only: browse saved entries newest first, without their contents. |
 | `stats` | Cloudflare Worker only: stored item counts, D1 and R2 usage, and safety caps. |
 
 Full details and size limits are in the [tool reference](docs/tools.md).

@@ -14,6 +14,7 @@ import {
 import { RemoteMcpClient } from "./remote.mjs";
 
 const HEX_ID_PATTERN = /^[a-f0-9]{32}$/;
+const CURSOR_PATTERN = /^[1-9][0-9]{0,15}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export const TOOLS = [
@@ -102,6 +103,33 @@ export const TOOLS = [
         },
       },
       required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "list",
+    description:
+      "List saved entries newest first, without their contents. Page with next_cursor. Cloudflare Worker backend only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 25,
+          default: 10,
+          description: "Maximum number of entries to return (1 to 25).",
+        },
+        cursor: {
+          type: "string",
+          pattern: "^[1-9][0-9]{0,15}$",
+          description: "next_cursor from a previous list call, to fetch older entries.",
+        },
+      },
       additionalProperties: false,
     },
     annotations: {
@@ -230,6 +258,8 @@ export class SharedMemoryProxy {
         return this.search(args);
       case "get":
         return this.get(args);
+      case "list":
+        return this.list(args);
       case "stats":
         return this.stats(args);
       default:
@@ -408,6 +438,60 @@ export class SharedMemoryProxy {
     }
 
     return remoteResult;
+  }
+
+  async list(args) {
+    const remoteArgs = {};
+    if (args.limit !== undefined && args.limit !== null) {
+      if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 25) {
+        throw new Error("limit must be an integer between 1 and 25.");
+      }
+      remoteArgs.limit = args.limit;
+    }
+    if (args.cursor !== undefined && args.cursor !== null) {
+      if (typeof args.cursor !== "string" || !CURSOR_PATTERN.test(args.cursor)) {
+        throw new Error("cursor must be the next_cursor value from a previous list call.");
+      }
+      remoteArgs.cursor = args.cursor;
+    }
+
+    const remoteResult = await this.remote.callTool("list", remoteArgs);
+    if (this.mode !== "e2e") {
+      return remoteResult;
+    }
+
+    // The server only sees neutral names for encrypted entries, so the real
+    // name, media type and size come from decrypting each envelope here.
+    const rawItems = Array.isArray(remoteResult?.items) ? remoteResult.items : [];
+    const items = [];
+    for (const item of rawItems) {
+      if (!item || typeof item.id !== "string" || !HEX_ID_PATTERN.test(item.id)) {
+        continue;
+      }
+      if (item.media_type !== E2E_MEDIA_TYPE) {
+        items.push(item);
+        continue;
+      }
+      const fetched = await this.remote.callTool("get", { id: item.id });
+      const decrypted = decryptEnvelope(
+        Buffer.from(fetched.data_base64 || "", "base64"),
+        this.keys.encKey,
+      );
+      const outItem = {
+        id: item.id,
+        name: decrypted.name,
+        media_type: decrypted.media_type,
+        bytes: decrypted.data.byteLength,
+        created_at: item.created_at,
+        encrypted: true,
+      };
+      if (item.storage !== undefined) {
+        outItem.storage = item.storage;
+      }
+      items.push(outItem);
+    }
+
+    return { items, next_cursor: remoteResult?.next_cursor ?? null };
   }
 
   async stats() {

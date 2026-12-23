@@ -142,6 +142,22 @@ async function startMockRemoteServer({ token = "test-write-token-0123456789abcde
             created_at: entry.created_at,
             data_base64: entry.data.toString("base64"),
           };
+        } else if (toolName === "list") {
+          const limit = args.limit ?? 10;
+          const all = [...items.values()].reverse();
+          const start = args.cursor === undefined ? 0 : Number(args.cursor);
+          const page = all.slice(start, start + limit).map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            media_type: entry.media_type,
+            bytes: entry.bytes,
+            storage: entry.storage,
+            created_at: entry.created_at,
+          }));
+          result = {
+            items: page,
+            next_cursor: start + limit < all.length ? String(start + limit) : null,
+          };
         } else if (toolName === "stats") {
           let d1Items = 0;
           let r2Items = 0;
@@ -516,6 +532,44 @@ test("wire-level privacy: zero plaintext leaks across put, search, and get in E2
   }
 });
 
+test("E2E list decrypts names locally and leaves plaintext entries as they are", async () => {
+  const mock = await startMockRemoteServer();
+  try {
+    const proxy = SharedMemoryProxy.fromEnv({
+      SMS_URL: mock.url,
+      SMS_TOKEN: mock.token,
+      SMS_E2E_KEY: generateKeyHex(),
+    });
+    const plainProxy = SharedMemoryProxy.fromEnv({ SMS_URL: mock.url, SMS_TOKEN: mock.token });
+
+    const secret = await proxy.callTool("put", {
+      name: "Секретный-план.md",
+      text: "Не для сервера",
+      media_type: "text/markdown; charset=utf-8",
+    });
+    const plain = await plainProxy.callTool("put", { name: "cloud-note.txt", text: "hello" });
+
+    mock.capturedBodies.length = 0;
+    const listed = await proxy.callTool("list", { limit: 10 });
+    assert.deepEqual(
+      listed.items.map((item) => [item.id, item.name, item.encrypted ?? false]),
+      [
+        [plain.id, "cloud-note.txt", false],
+        [secret.id, "Секретный-план.md", true],
+      ],
+    );
+    const decrypted = listed.items[1];
+    assert.equal(decrypted.media_type, "text/markdown; charset=utf-8");
+    assert.equal(decrypted.bytes, Buffer.byteLength("Не для сервера"));
+    assert.equal(listed.next_cursor, null);
+
+    const wire = mock.capturedBodies.join("\n");
+    assert.doesNotMatch(wire, /Секретный/);
+  } finally {
+    await mock.close();
+  }
+});
+
 test("plaintext mode (SMS_E2E_KEY unset) proxies put, search, get, and stats cleanly", async () => {
   const mock = await startMockRemoteServer();
   try {
@@ -538,6 +592,15 @@ test("plaintext mode (SMS_E2E_KEY unset) proxies put, search, get, and stats cle
 
     const got = await proxy.callTool("get", { id: saved.id });
     assert.equal(Buffer.from(got.data_base64, "base64").toString("utf8"), "Plaintext handoff for cloud agents");
+
+    const listed = await proxy.callTool("list", { limit: 5 });
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].id, saved.id);
+    assert.equal(listed.items[0].name, "handoff.md");
+    assert.equal(listed.next_cursor, null);
+
+    await assert.rejects(() => proxy.callTool("list", { limit: 26 }), /limit must be/);
+    await assert.rejects(() => proxy.callTool("list", { cursor: "x" }), /cursor must be/);
 
     const stats = await proxy.callTool("stats", {});
     assert.equal(stats.total_items, 1);
@@ -621,7 +684,7 @@ test("full stdio JSON-RPC integration test (initialize -> tools/list -> put -> s
     assert.equal(listRes.id, 3);
     assert.deepEqual(
       listRes.result.tools.map((t) => t.name),
-      ["put", "search", "get", "stats"],
+      ["put", "search", "get", "list", "stats"],
     );
 
     // 5. put
