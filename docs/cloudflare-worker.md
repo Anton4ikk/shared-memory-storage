@@ -109,7 +109,7 @@ curl -i -X POST "<URL>/mcp" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
 
-# 2. List tools (expect put, search, get, stats)
+# 2. List tools (expect put, search, get, list, stats)
 curl -sS -X POST "<URL>/mcp" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <WRITE_TOKEN>" \

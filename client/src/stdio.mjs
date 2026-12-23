@@ -6,7 +6,7 @@ import { SharedMemoryProxy, TOOLS } from "./proxy.mjs";
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INFO = {
   name: "Shared Memory Storage (local stdio)",
-  version: "0.1.0",
+  version: "0.2.0",
 };
 
 function buildInstructions(mode) {

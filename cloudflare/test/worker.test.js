@@ -195,7 +195,7 @@ test("MCP protocol methods: initialize, notifications/initialized, tools/list", 
   });
   assert.equal(list.status, 200);
   const names = list.json.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["put", "search", "get", "stats"]);
+  assert.deepEqual(names, ["put", "search", "get", "list", "stats"]);
 });
 
 test("put small text -> D1, Unicode/Russian FTS5 search, get exact bytes", async () => {
@@ -306,6 +306,75 @@ test("put >64 KiB binary -> R2, search via index_text, get exact bytes from R2",
   assert.equal(fetched.storage, "r2");
   assert.equal(fetched.bytes, payload.length);
   assert.deepEqual(Buffer.from(fetched.data_base64, "base64"), payload);
+});
+
+async function callTool(env, name, args, opts) {
+  const res = await rpc(
+    env,
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    opts,
+  );
+  return res.json.result;
+}
+
+test("list pages entries newest first with a cursor and never returns contents", async () => {
+  const env = makeEnv();
+
+  const empty = await callTool(env, "list", {});
+  assert.deepEqual(empty.structuredContent, { items: [], next_cursor: null });
+
+  const ids = [];
+  for (let i = 1; i <= 5; i += 1) {
+    const put = await callTool(env, "put", { name: `note-${i}.txt`, text: `secret body ${i}` });
+    ids.push(put.structuredContent.id);
+  }
+
+  const first = await callTool(env, "list", { limit: 2 });
+  assert.deepEqual(
+    first.structuredContent.items.map((item) => item.name),
+    ["note-5.txt", "note-4.txt"],
+  );
+  assert.equal(typeof first.structuredContent.next_cursor, "string");
+  const listed = first.structuredContent.items[0];
+  assert.equal(listed.id, ids[4]);
+  assert.equal(listed.media_type, "text/plain; charset=utf-8");
+  assert.equal(listed.bytes, "secret body 5".length);
+  assert.equal(listed.storage, "d1");
+  assert.match(listed.created_at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(listed.data_base64, undefined);
+  assert.doesNotMatch(first.content[0].text, /secret body/);
+
+  const second = await callTool(env, "list", {
+    limit: 2,
+    cursor: first.structuredContent.next_cursor,
+  });
+  assert.deepEqual(
+    second.structuredContent.items.map((item) => item.name),
+    ["note-3.txt", "note-2.txt"],
+  );
+
+  const last = await callTool(env, "list", {
+    limit: 2,
+    cursor: second.structuredContent.next_cursor,
+  });
+  assert.deepEqual(last.structuredContent.items.map((item) => item.name), ["note-1.txt"]);
+  assert.equal(last.structuredContent.next_cursor, null);
+
+  const exact = await callTool(env, "list", { limit: 5 });
+  assert.equal(exact.structuredContent.items.length, 5);
+  assert.equal(exact.structuredContent.next_cursor, null);
+
+  const defaults = await callTool(env, "list", {});
+  assert.equal(defaults.structuredContent.items.length, 5);
+
+  const readOnly = await callTool(env, "list", {}, { token: READ_TOKEN });
+  assert.equal(readOnly.isError, undefined);
+  assert.equal(readOnly.structuredContent.items.length, 5);
+
+  for (const bad of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { cursor: "0" }, { cursor: "abc" }, { cursor: 5 }]) {
+    const res = await callTool(env, "list", bad);
+    assert.equal(res.isError, true, JSON.stringify(bad));
+  }
 });
 
 test("read-only token can search, get, and stats, but cannot put", async () => {
