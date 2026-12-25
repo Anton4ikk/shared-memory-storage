@@ -4,7 +4,7 @@ The `client/` package is a zero-dependency Node.js (Node 20+) stdio MCP proxy fo
 
 It supports two modes on the same backend:
 
-* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, `edit`, `history`, `list`, and `stats`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
+* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, `edit`, `history`, `list`, `stats`, and optional `usage`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
 * **Fail-closed E2E encrypted mode** (`SMS_E2E_KEY` set): encrypts entry names, media types, and payloads locally with AES-256-GCM before anything leaves your machine, and uses an HMAC-SHA256 Blind Index so keyword search keeps working without sending plaintext words over the network.
 
 ---
@@ -145,3 +145,5 @@ The keyed local client fetches the current revision, checks that the original de
 Use the plaintext client for edits to plaintext entries; the keyed client will refuse that edit instead of changing its encryption mode or sending cleartext. `history` fetches each encrypted revision on its page to decrypt its displayed name and type locally. This uses additional requests but no plaintext leaves the client. Never disclose your key to agents or tools.
 
 See [Editing with durable history](edit-history.md) for deployment and recovery steps.
+
+The Cloudflare-only `usage` tool forwards the aggregate response as-is in both plaintext and E2E modes, without decrypting records or sending note data. It requires the remote optional analytics setup and SMS write token; see [Cloudflare usage](cloudflare-usage.md). Python/SQLite does not implement it.

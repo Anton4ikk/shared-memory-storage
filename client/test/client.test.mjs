@@ -158,6 +158,9 @@ async function startMockRemoteServer({ token = "test-write-token-0123456789abcde
             items: page,
             next_cursor: start + limit < all.length ? String(start + limit) : null,
           };
+        } else if (toolName === "usage") {
+          assert.deepEqual(args, {});
+          result = { status: "not_configured" };
         } else if (toolName === "stats") {
           let d1Items = 0;
           let r2Items = 0;
@@ -604,6 +607,7 @@ test("plaintext mode (SMS_E2E_KEY unset) proxies put, search, get, and stats cle
 
     const stats = await proxy.callTool("stats", {});
     assert.equal(stats.total_items, 1);
+    assert.deepEqual(await proxy.callTool("usage", {}), {status:"not_configured"});
   } finally {
     await mock.close();
   }
@@ -684,7 +688,7 @@ test("full stdio JSON-RPC integration test (initialize -> tools/list -> put -> s
     assert.equal(listRes.id, 3);
     assert.deepEqual(
       listRes.result.tools.map((t) => t.name),
-      ["put", "search", "get", "list", "stats", "edit", "history"],
+      ["put", "search", "get", "list", "stats", "edit", "history", "usage"],
     );
 
     // 5. put

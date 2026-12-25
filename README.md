@@ -57,7 +57,8 @@ Hosting in your Cloudflare account means that you own and control the resources,
 | `edit` | Replace an entry without losing its previous versions. |
 | `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
-| `stats` | Cloudflare Worker: inspect payload totals and configured safety caps. |
+| `stats` | Cloudflare Worker: inspect payload totals, observed physical D1 size and configured safety caps. |
+| `usage` | Optional owner-access Cloudflare account-wide usage estimates; requires an independent read-only analytics token. [Setup](docs/cloudflare-usage.md) |
 
 See the [tool reference](docs/tools.md) for all supported tools and limits.
 

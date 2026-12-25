@@ -218,3 +218,6 @@ npm test
 ```
 
 [Back to installation options](../INSTALL.md)
+
+
+Optional: set up the [account-wide Cloudflare usage tool](cloudflare-usage.md) using a separately scoped read-only analytics token. Not required for storage or automatic upgrades.

@@ -8,6 +8,8 @@
 | `edit` | `id`, `expected_revision`, `name`, exactly one of `text` or `data_base64`; optional `media_type`, `index_text` | Same ID, new revision and metadata; original retained in history | Write |
 | `history` | `id`, optional `limit` (1–25, default 10), optional `before_revision` | Revision metadata newest first, `next_before_revision` for paging; no contents | Read or write |
 | `list` | optional `limit` (default 10, maximum 25), optional `cursor` | Entries newest first with ID, name, media type, byte count, storage and creation time, plus `next_cursor` (`null` on the last page). Never returns contents | Read or write; Cloudflare Worker only |
+| `stats` | None | Store payload totals, history, observed physical D1 bytes and caps | Read or write; Cloudflare Worker only |
+| `usage` | None | Optional account-wide approximate Cloudflare metrics, published Free reference limits | Write token only; Cloudflare Worker only, [setup](cloudflare-usage.md) |
 
 Example handoff:
 
