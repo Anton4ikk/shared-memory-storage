@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker.js";
+import { SharedMemoryProxy } from "../../client/src/proxy.mjs";
+import { createJsonRpcHandler } from "../../client/src/stdio.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaSql = fs.readFileSync(path.join(__dirname, "..", "schema.sql"), "utf8");
@@ -12,9 +14,9 @@ const schemaSql = fs.readFileSync(path.join(__dirname, "..", "schema.sql"), "utf
 const WRITE_TOKEN = "w".repeat(48);
 const READ_TOKEN = "r".repeat(48);
 
-function createMockD1() {
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
+function createMockD1(initialSql = schemaSql, sharedDb = null) {
+  const db = sharedDb || new DatabaseSync(":memory:");
+  if (!sharedDb) db.exec(initialSql);
 
   function normalizeRow(row) {
     if (!row) return null;
@@ -32,6 +34,17 @@ function createMockD1() {
 
   return {
     _db: db,
+    async batch(statements) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const results = statements.map(stmt => stmt._run());
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     prepare(sql) {
       let bound = [];
       const stmt = {
@@ -47,7 +60,8 @@ function createMockD1() {
           const rows = db.prepare(sql).all(...bound).map(normalizeRow);
           return { success: true, results: rows };
         },
-        async run() {
+        async run() { return stmt._run(); },
+        _run() {
           const info = db.prepare(sql).run(...bound);
           return {
             success: true,
@@ -195,7 +209,7 @@ test("MCP protocol methods: initialize, notifications/initialized, tools/list", 
   });
   assert.equal(list.status, 200);
   const names = list.json.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["put", "search", "get", "list", "stats"]);
+  assert.deepEqual(names, ["put", "search", "get", "list", "stats", "edit", "history"]);
 });
 
 test("put small text -> D1, Unicode/Russian FTS5 search, get exact bytes", async () => {
@@ -527,4 +541,295 @@ test("soft warnings and hard safety caps for D1 and R2 + stats accuracy", async 
   assert.equal(s.limits.inline_max_bytes, 100);
   assert.equal(s.limits.d1_max_bytes, 120);
   assert.equal(s.limits.r2_max_bytes, 300);
+});
+
+
+function result(r) {
+  assert.equal(r.isError, undefined, r.content[0]?.text);
+  return r.structuredContent;
+}
+
+test("edit retains all originals, metadata, index text; revisions and search stay consistent", async () => {
+  const env = makeEnv({ SMS_INLINE_MAX_BYTES: "20" });
+  // Simulate a database from before the additive migration.
+  env.DB._db.exec("DROP TABLE item_history; DROP TABLE sms_schema_migrations");
+  env.DB._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
+    .run("a".repeat(32), "old.md", "text/plain", 5, "d1", Buffer.from("hello"), "2026-01-01T00:00:00Z");
+  env.DB._db.prepare("INSERT INTO items_search(rowid,name,body) SELECT rowid,name,? FROM items").run("oldword");
+  const id = "a".repeat(32);
+  const initial = result(await callTool(env, "get", { id }));
+  assert.equal(initial.revision, 1);
+  assert.equal(initial.created_at, "2026-01-01T00:00:00Z");
+  const other = result(await callTool(env, "put", { name: "other", text: "other" }));
+  const r2 = Buffer.alloc(60, 33);
+  const edit1 = result(await callTool(env, "edit", { id, expected_revision: 1, name: "binary", data_base64: r2.toString("base64"), index_text: "middleword" }));
+  assert.equal(edit1.id, id);
+  assert.equal(edit1.revision, 2);
+  assert.equal(edit1.storage, "r2");
+  const edit2 = result(await callTool(env, "edit", { id, expected_revision: 2, name: "new.md", text: "freshword" }));
+  assert.equal(edit2.revision, 3);
+
+  const old = result(await callTool(env, "get", { id, revision: 1 }, { token: READ_TOKEN }));
+  assert.deepEqual(old, initial);
+  const middle = result(await callTool(env, "get", { id, revision: 2 }));
+  assert.equal(middle.name, "binary");
+  assert.deepEqual(Buffer.from(middle.data_base64, "base64"), r2);
+  assert.equal(env.BUCKET._store.size, 1);
+  const current = result(await callTool(env, "get", { id }));
+  assert.equal(current.name, "new.md");
+  assert.equal(current.revision, 3);
+  assert.equal(Buffer.from(current.data_base64, "base64").toString(), "freshword");
+  assert.equal(current.created_at, old.created_at);
+  assert.equal(result(await callTool(env, "search", { query: "oldword" })).items.length, 0);
+  assert.equal(result(await callTool(env, "search", { query: "middleword" })).items.length, 0);
+  assert.equal(result(await callTool(env, "search", { query: "freshword" })).items[0].revision, 3);
+  assert.deepEqual(result(await callTool(env, "list", {})).items.map(item => item.id), [other.id, id]);
+  const history = result(await callTool(env, "history", { id, limit: 2 }, { token: READ_TOKEN }));
+  assert.deepEqual(history.revisions.map(x => x.revision), [3, 2]);
+  assert.equal(history.next_before_revision, 2);
+  assert.equal(history.revisions[0].replaced_at, null);
+  assert.equal(history.revisions[1].replaced_at, history.revisions[0].version_at);
+  const oldest = result(await callTool(env, "history", { id, before_revision: 2 }));
+  assert.deepEqual(oldest.revisions.map(x => x.revision), [1]);
+  assert.equal(oldest.next_before_revision, null);
+  assert.equal(oldest.revisions[0].data_base64, undefined);
+  assert.equal(env.DB._db.prepare("SELECT index_text FROM item_history WHERE id=? AND revision=1").get(id).index_text, "oldword");
+  const stats = result(await callTool(env, "stats", {}));
+  assert.equal(stats.total_items, 2);
+  assert.equal(stats.historical_revisions, 2);
+  assert.equal(stats.d1_history_bytes, 5);
+  assert.equal(stats.r2_history_bytes, 60);
+  assert.equal(stats.d1_payload_bytes, 5+5+9);
+  assert.equal(stats.r2_payload_bytes, 60);
+});
+
+test("edit rejects empty, stale, unauthorized and capped changes without losing history", async () => {
+  const env = makeEnv({ SMS_D1_MAX_BYTES: "12" });
+  const { id } = result(await callTool(env, "put", { name: "old", text: "12345" }));
+  for (const [args, opts] of [
+    [{ expected_revision: 0, text: "x" }, {}],
+    [{ expected_revision: 1, text: "" }, {}],
+    [{ expected_revision: 1, text: "  " }, {}],
+    [{ expected_revision: 1, data_base64: "" }, {}],
+    [{ expected_revision: 1, data_base64: "@@" }, {}],
+    [{ expected_revision: 1, data_base64: "ICA=", media_type: "text/plain" }, {}],
+    [{ expected_revision: 1, name: " " , text: "ok" }, {}],
+    [{ expected_revision: 1, text: "ok", data_base64: "YQ==" }, {}],
+    [{ expected_revision: 2, text: "x" }, {}],
+    [{ expected_revision: 1, text: "x" }, { token: READ_TOKEN }],
+    [{ expected_revision: 1, text: "12345678" }, {}],
+  ]) {
+    assert.equal((await callTool(env, "edit", { id, name: "new", ...args }, opts)).isError, true);
+  }
+  result(await callTool(env, "edit", { id, name: "new", text: "1234567", expected_revision: 1 }));
+  assert.equal((await callTool(env, "edit", { id, name: "new", text: "1", expected_revision: 2 })).isError, true);
+  assert.equal((await callTool(env, "put", { name: "more", text: "1" })).isError, true);
+  assert.equal(result(await callTool(env, "history", { id })).revisions.length, 2);
+});
+
+test("concurrent R2 edits CAS exactly once and keep prior R2 object; failures cannot erase history", async () => {
+  const env = makeEnv({ SMS_INLINE_MAX_BYTES: "2" });
+  const { id } = result(await callTool(env, "put", { name: "old", text: "original" }));
+  let arrived = 0;
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const originalPut = env.BUCKET.put;
+  env.BUCKET.put = async (...args) => {
+    await originalPut(...args);
+    arrived++;
+    if (arrived === 2) release();
+    await wait;
+  };
+  const makeEdit = (text) => callTool(env, "edit", { id, name: "new", text, expected_revision: 1 });
+  const replies = await Promise.all([makeEdit("winner one"), makeEdit("winner two")]);
+  assert.equal(replies.filter(x => !x.isError).length, 1);
+  assert.equal(env.BUCKET._store.size, 2);
+  assert.equal(result(await callTool(env, "history", { id })).revisions.length, 2);
+  const old = result(await callTool(env, "get", { id, revision: 1 }));
+  assert.equal(Buffer.from(old.data_base64, "base64").toString(), "original");
+  const current = result(await callTool(env, "get", { id }));
+  const process = env.DB.batch;
+  env.DB.batch = async () => { throw new Error("transport uncertain"); };
+  assert.equal((await callTool(env, "edit", { id, name: "third", text: "new content", expected_revision: 2 })).isError, true);
+  env.DB.batch = process;
+  assert.equal(env.BUCKET._store.size, 3); // ambiguous orphan retained, not counted as referenced
+  assert.deepEqual(result(await callTool(env, "get", { id })), current);
+  assert.equal(result(await callTool(env, "history", { id })).revisions.length, 2);
+  env.BUCKET.put = async () => { throw new Error("R2 unavailable"); };
+  assert.equal((await callTool(env, "edit", { id, name: "third", text: "new content", expected_revision: 2 })).isError, true);
+  assert.deepEqual(result(await callTool(env, "get", { id })), current);
+});
+
+test("concurrent D1 put and edit obey combined cap in the database transaction", async () => {
+  const env = makeEnv({ SMS_D1_MAX_BYTES: "11" });
+  const { id } = result(await callTool(env, "put", { name: "old", text: "12345" }));
+  const r = await Promise.all([
+    callTool(env, "put", { name: "other", text: "123456" }),
+    callTool(env, "edit", { id, expected_revision: 1, name: "new", text: "123456" }),
+  ]);
+  assert.equal(r.filter(x => !x.isError).length, 1);
+  assert.equal(result(await callTool(env, "stats", {})).d1_payload_bytes, 11);
+});
+
+
+test("encrypted edit through stdio handler and Worker preserves encrypted old versions and blocks downgrade", async () => {
+  const env = makeEnv({ SMS_INLINE_MAX_BYTES: "64" });
+  const wire = [];
+  const fetchImpl = async (url, opts) => {
+    wire.push(JSON.parse(opts.body));
+    return worker.fetch(new Request(url, opts), env);
+  };
+  const proxy = SharedMemoryProxy.fromEnv({
+    SMS_URL: "https://sms.test/mcp", SMS_TOKEN: WRITE_TOKEN, SMS_E2E_KEY: "ab".repeat(32),
+  }, { fetchImpl });
+  const handler = createJsonRpcHandler(proxy);
+  async function local(name, args) {
+    return (await handler({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result;
+  }
+  const saved = result(await local("put", { name: "private-name", text: "секретно oldword" }));
+  assert.equal(saved.revision, 1);
+  const updated = result(await local("edit", { id: saved.id, expected_revision: 1, name: "private-new", text: "secret-newword" }));
+  assert.equal(updated.revision, 2);
+  assert.equal(updated.encrypted, true);
+  assert.equal((await local("edit", { id: saved.id, expected_revision: 2, name: "empty", text: " " })).isError, true);
+  const direct = await callTool(env, "edit", { id: saved.id, expected_revision: 2, name: "plain", text: "downgrade" });
+  assert.equal(direct.isError, true);
+  assert.match(direct.content[0].text, /encryption mode/);
+
+  const history = result(await local("history", { id: saved.id }));
+  assert.deepEqual(history.revisions.map(x => x.name), ["private-new", "private-name"]);
+  const old = result(await local("get", { id: saved.id, revision: 1 }));
+  assert.equal(Buffer.from(old.data_base64, "base64").toString("utf8"), "секретно oldword");
+  assert.equal(result(await local("search", { query: "oldword" })).items.length, 0);
+  assert.equal(result(await local("search", { query: "newword" })).items[0].revision, 2);
+  const rawHist = result(await callTool(env, "history", { id: saved.id }));
+  assert.ok(rawHist.revisions.every(x => /^enc-[a-f0-9]{12}$/.test(x.name)));
+  const rawOld = result(await callTool(env, "get", { id: saved.id, revision: 1 }));
+  assert.equal(rawOld.media_type, "application/vnd.sms-e2e+bin");
+  assert.doesNotMatch(Buffer.from(rawOld.data_base64, "base64").toString("utf8"), /private-name|секретно|oldword/);
+  const wrongKey = SharedMemoryProxy.fromEnv({
+    SMS_URL: "https://sms.test/mcp", SMS_TOKEN: WRITE_TOKEN, SMS_E2E_KEY: "cd".repeat(32),
+  }, { fetchImpl });
+  await assert.rejects(() => wrongKey.callTool("edit", {
+    id: saved.id, expected_revision: 2, name: "wrong-name", text: "wrong-key",
+  }));
+  assert.equal(result(await callTool(env, "history", { id: saved.id })).revisions.length, 2);
+  assert.doesNotMatch(JSON.stringify(wire), /private-name|private-new|секретно|oldword|secret-newword|wrong-name|wrong-key/);
+});
+
+test("D1 transaction rollback on FTS write failure preserves current content and history", async () => {
+  const env = makeEnv();
+  const { id } = result(await callTool(env, "put", { name: "original", text: "original" }));
+  const current = result(await callTool(env, "get", { id }));
+  const prepare = env.DB.prepare;
+  env.DB.prepare = function (sql) {
+    if (sql.includes("INSERT INTO items_search")) {
+      return prepare("INSERT INTO missing_table (x) SELECT ? WHERE ? AND ? AND ?");
+    }
+    return prepare(sql);
+  };
+  assert.equal((await callTool(env, "edit", { id, expected_revision: 1, name: "edited", text: "edited" })).isError, true);
+  env.DB.prepare = prepare;
+  assert.deepEqual(result(await callTool(env, "get", { id })), current);
+  assert.equal(result(await callTool(env, "history", { id })).revisions.length, 1);
+  assert.equal(result(await callTool(env, "search", { query: "original" })).items.length, 1);
+});
+
+
+test("lost D1 response after successful R2 edit keeps committed payload readable", async () => {
+  const env = makeEnv({ SMS_INLINE_MAX_BYTES: "2" });
+  const { id } = result(await callTool(env, "put", { name: "old", text: "original" }));
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => {
+    await batch(statements);
+    throw new Error("response lost after commit");
+  };
+  const failed = await callTool(env, "edit", { id, expected_revision: 1, name: "new", text: "new content" });
+  assert.equal(failed.isError, true);
+  env.DB.batch = batch;
+  assert.equal(env.BUCKET._store.size, 2);
+  assert.equal(result(await callTool(env, "get", { id })).revision, 2);
+  assert.equal(Buffer.from(result(await callTool(env, "get", { id })).data_base64, "base64").toString(), "new content");
+  assert.equal(Buffer.from(result(await callTool(env, "get", { id, revision: 1 })).data_base64, "base64").toString(), "original");
+});
+
+
+const legacySchema = schemaSql.split("-- Additive migration")[0];
+
+test("fresh and legacy databases upgrade automatically; independent bindings and warm cache", async () => {
+  const db = createMockD1(legacySchema);
+  const a = makeEnv({ DB: db });
+  const b = makeEnv({ DB: createMockD1("", db._db) });
+  const id = "b".repeat(32);
+  db._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
+    .run(id, "legacy", "text/plain", 5, "d1", Buffer.from("hello"), "2026-01-01");
+  db._db.prepare("INSERT INTO items_search(rowid,name,body) SELECT rowid,name,? FROM items").run("legacyword");
+  const [get, search] = await Promise.all([callTool(a, "get", { id }), callTool(b, "search", { query: "legacyword" })]);
+  assert.equal(result(get).revision, 1);
+  assert.equal(result(search).items[0].id, id);
+  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2]);
+  let warmSchemaCalls = 0;
+  let warmPrepare = db.prepare;
+  db.prepare = sql => {
+    if (/sms_schema_migrations|PRAGMA table_info/.test(sql)) warmSchemaCalls++;
+    return warmPrepare(sql);
+  };
+  result(await callTool(a, "stats", {}));
+  result(await callTool(a, "get", { id }));
+  assert.equal(warmSchemaCalls, 0);
+  const fresh = makeEnv({ DB: createMockD1("") });
+  const saved = result(await callTool(fresh, "put", { name: "fresh", text: "hello" }));
+  assert.equal(saved.revision,1);
+  assert.equal(result(await callTool(fresh,"stats",{})).total_items,1);
+  const manual = makeEnv({ DB: createMockD1(schemaSql) });
+  let batches = 0;
+  manual.DB.batch = async () => { batches++; throw Error("not expected"); };
+  assert.equal(result(await callTool(manual,"stats",{})).total_items,0);
+  assert.equal(batches,0);
+});
+
+test("schema writes occur only for authenticated valid storage calls and retry after failure", async () => {
+  const env = makeEnv({ DB: createMockD1(legacySchema) });
+  let calls = 0;
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => { calls++; throw Error("private provider details"); };
+  await rpc(env, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  await rpc(env, { jsonrpc: "2.0", method: "tools/call", params: { name: "stats" } });
+  await rpc(env, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "stats" } }, {token: null});
+  for (const [name,args] of [["bogus",{}],["get",{id:"bad"}],["edit",{id:"bad"}],["put",{name:""}],["history",{id:"bad"}],["list",{limit:0}],["stats",{unexpected:1}],["search",{query:"!"}]]) {
+    assert.equal((await callTool(env,name,args)).isError,true);
+  }
+  assert.equal((await callTool(env,"put",{name:"x",text:"x"},{token:READ_TOKEN})).isError,true);
+  assert.equal(calls,0);
+  const failed = await callTool(env,"stats",{});
+  assert.equal(failed.isError,true);
+  assert.match(failed.content[0].text,/schema upgrade unavailable/i);
+  assert.doesNotMatch(failed.content[0].text,/private provider/);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
+  env.DB.batch = batch;
+  assert.equal(result(await callTool(env,"stats",{})).total_items,0);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+});
+
+test("partially incorrect schema and future marker fail closed without rewriting tables", async () => {
+  const partial = makeEnv({ DB: createMockD1(legacySchema+"CREATE TABLE item_history(id TEXT PRIMARY KEY)") });
+  assert.equal((await callTool(partial,"stats",{})).isError,true);
+  assert.equal(partial.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
+  const future = makeEnv();
+  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(3)");
+  assert.equal((await callTool(future,"stats",{})).isError,true);
+});
+
+
+test("migration DDL and marker roll back together; lost commit response is safe to retry", async () => {
+  const env = makeEnv({ DB: createMockD1(legacySchema) });
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => batch([...statements, env.DB.prepare("INSERT INTO nonexistent VALUES (1)")]);
+  assert.equal((await callTool(env,"stats",{})).isError,true);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('sms_schema_migrations','item_history')").get().n,0);
+  env.DB.batch = async statements => { await batch(statements); throw Error("response lost"); };
+  assert.equal((await callTool(env,"stats",{})).isError,true);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+  env.DB.batch = async () => { throw Error("successful migration should not be repeated"); };
+  assert.equal(result(await callTool(env,"stats",{})).total_items,0);
 });

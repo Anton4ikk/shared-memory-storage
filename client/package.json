@@ -1,6 +1,6 @@
 {
   "name": "shared-memory-storage-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Local stdio MCP client for Shared Memory MCP with optional fail-closed E2E encryption and HMAC blind index search.",

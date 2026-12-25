@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import socket
+import sqlite3
+import concurrent.futures
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +32,47 @@ class PersistenceTest(unittest.TestCase):
                 self.assertEqual(base64.b64decode(reopened.get(doc["id"])["data_base64"]), ORIGINAL)
             finally:
                 reopened.db.close()
+
+
+class HistoryTest(unittest.TestCase):
+    def test_existing_database_migration_and_concurrent_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "old.sqlite3")
+            old = sqlite3.connect(path)
+            old.executescript("""
+                CREATE TABLE items(rowid INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,media_type TEXT NOT NULL,data BLOB NOT NULL,created_at TEXT NOT NULL);
+                CREATE VIRTUAL TABLE items_search USING fts5(name,body,tokenize='unicode61');
+            """)
+            doc_id = "a" * 32
+            old.execute("INSERT INTO items(id,name,media_type,data,created_at) VALUES (?,?,?,?,?)",
+                        (doc_id, "legacy", "text/plain", b"legacy", "2026-01-01T00:00:00Z"))
+            old.execute("INSERT INTO items_search(rowid,name,body) SELECT rowid,name,'legacyword' FROM items")
+            old.commit()
+            old.close()
+            stores = [Store(path), Store(path)]
+            try:
+                self.assertEqual(stores[0].get(doc_id)["revision"], 1)
+                def edit(store):
+                    try:
+                        return store.edit(doc_id, 1, "new", "text/plain", b"new", "newword")
+                    except ValueError as exc:
+                        return str(exc)
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    outcomes = list(pool.map(edit, stores))
+                self.assertEqual(sum(isinstance(x, dict) for x in outcomes), 1)
+                self.assertEqual(stores[0].get(doc_id, 1)["name"], "legacy")
+                self.assertEqual(base64.b64decode(stores[0].get(doc_id, 1)["data_base64"]), b"legacy")
+                self.assertEqual(stores[0].search("legacyword", 10), [])
+                self.assertEqual(stores[0].search("newword", 10)[0]["revision"], 2)
+                self.assertEqual(stores[0].history(doc_id, 1)["next_before_revision"], 2)
+                self.assertEqual(stores[0].history(doc_id, before_revision=2)["revisions"][0]["revision"], 1)
+                with self.assertRaises(ValueError):
+                    stores[0].edit(doc_id, 2, "empty", "text/plain", b"", "")
+                self.assertEqual(len(stores[0].history(doc_id)["revisions"]), 2)
+            finally:
+                for store in stores:
+                    store.db.close()
 
 
 class RemoteTest(unittest.IsolatedAsyncioTestCase):
@@ -70,7 +113,7 @@ class RemoteTest(unittest.IsolatedAsyncioTestCase):
             async with streamable_http_client(self.url, http_client=http) as (rx, tx, _):
                 async with ClientSession(rx, tx) as writer:
                     await writer.initialize()
-                    self.assertEqual({tool.name for tool in (await writer.list_tools()).tools}, {"put", "search", "get"})
+                    self.assertEqual({tool.name for tool in (await writer.list_tools()).tools}, {"put", "search", "get", "edit", "history"})
                     saved = await writer.call_tool("put", {
                         "name": "artifact.bin",
                         "data_base64": base64.b64encode(ORIGINAL).decode("ascii"),
@@ -99,6 +142,32 @@ class RemoteTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(forbidden.isError, forbidden)
                     absent = await reader.call_tool("get", {"id": "0" * 32})
                     self.assertTrue(absent.isError, absent)
+
+    async def test_history_over_mcp(self):
+        async with httpx.AsyncClient(headers={"Authorization": f"Bearer {WRITER}"}, trust_env=False) as http:
+            async with streamable_http_client(self.url, http_client=http) as (rx, tx, _):
+                async with ClientSession(rx, tx) as writer:
+                    await writer.initialize()
+                    saved = await writer.call_tool("put", {"name": "old", "text": "oldword"})
+                    self.assertFalse(saved.isError, saved)
+                    doc_id = saved.structuredContent["id"]
+                    args = {"id": doc_id, "expected_revision": 1, "name": "new", "text": "newword"}
+                    self.assertTrue((await writer.call_tool("edit", {**args, "text": "  "})).isError)
+                    edited = await writer.call_tool("edit", args)
+                    self.assertFalse(edited.isError, edited)
+                    self.assertEqual(edited.structuredContent["revision"], 2)
+                    self.assertTrue((await writer.call_tool("edit", args)).isError)
+        async with httpx.AsyncClient(headers={"Authorization": f"Bearer {READER}"}, trust_env=False) as http:
+            async with streamable_http_client(self.url, http_client=http) as (rx, tx, _):
+                async with ClientSession(rx, tx) as reader:
+                    await reader.initialize()
+                    self.assertTrue((await reader.call_tool("edit", {**args, "expected_revision": 2})).isError)
+                    listed = await reader.call_tool("history", {"id": doc_id})
+                    self.assertFalse(listed.isError, listed)
+                    self.assertEqual([x["revision"] for x in listed.structuredContent["revisions"]], [2, 1])
+                    original = await reader.call_tool("get", {"id": doc_id, "revision": 1})
+                    self.assertFalse(original.isError, original)
+                    self.assertEqual(base64.b64decode(original.structuredContent["data_base64"]), b"oldword")
 
 
 if __name__ == "__main__":

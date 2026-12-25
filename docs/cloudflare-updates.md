@@ -52,40 +52,28 @@ A simple safe update workflow:
 
 1. Fetch upstream changes into a local branch or create an update PR in your fork.
 2. Review code and schema changes first; never discard your deployment-specific Wrangler configuration in a sync.
-3. Follow the schema procedure below before a production deploy when needed.
+3. Check release notes for incompatible changes. Compatible additive migrations run automatically after deploy.
 4. Merge the reviewed update into your fork's main. Cloudflare Builds then automatically tests and deploys the update.
 5. Check the active deployment and tools. Your database and bucket stay the same if their bindings were preserved.
 
 If you own the source repository and connect its main branch directly with valid production bindings, any push to that branch triggers the configured build/deploy. A scheduled upstream-sync workflow could automate fetching changes, but is not included in SMS; if you add one, prefer opening an update PR rather than blindly executing upstream code against your data.
 
-## 4. Database schema changes need special care
+## 4. Automatic database migrations
 
-This repository's initial `cloudflare/schema.sql` creates tables only if they don't already exist. For a release that adds tables through compatible `CREATE TABLE IF NOT EXISTS` statements (including additive history tables), reapply that release's schema **before** deploying its Worker.
+From Worker 0.4.0, compatible additive D1 upgrades are applied automatically on the first authenticated, valid storage call (for example `stats`) after deployment. Existing databases and fresh databases are both supported. Keep the existing binding IDs and the same deploy command, `npx --yes wrangler deploy`. No separate CLI schema command, build API token with D1 Edit, or external migration service is needed. The Worker uses its own D1 binding.
 
-Run locally in `cloudflare/` after reviewing the updated schema:
+The Worker maintains a version marker (`sms_schema_migrations`) and applies ordered, idempotent schema statements and markers together in a D1 transaction. Concurrent cold requests are safe; once a binding has been verified in an isolate, warm requests skip the migration check. Existing rows and R2 objects are not rewritten. If migration fails, storage calls fail closed; retry the next valid call and check the owner dashboard for D1 binding, quotas and schema version if the error persists.
 
-```bash
-npx wrangler whoami
-npx wrangler d1 time-travel info sms-db
-npx wrangler d1 execute sms-db --remote --file=./schema.sql
-```
+Optional manual initialization of a **fresh** database is still supported with `npx wrangler d1 execute sms-db --remote --file=./schema.sql` (use your actual name). Existing installations do not need this step. Do not drop or recreate your database. Incompatible, destructive or large backfill migrations are not covered by this automatic strategy; follow release-specific procedures instead.
 
-Replace `sms-db` with your actual database name. Preserve the existing D1/R2 binding IDs. Never drop or recreate your database when taking a new release. For an incompatible migration (e.g. rewriting or removing columns) follow the release's documented migration procedure, not a blanket schema import.
-
-Cloudflare Builds can optionally execute a **reviewed additive schema** before deploying. For versions whose schema is safe to rerun, you can configure the production Deploy command as:
-
-```bash
-npx --yes wrangler d1 execute sms-db --remote --file=./schema.sql && npx --yes wrangler deploy
-```
-
-Use your actual database name, not a placeholder for another database. The selected Cloudflare build API token needs **Account → D1 → Edit** as well as deployment permissions; Cloudflare's automatically generated token does not list D1 Edit in its [default permissions](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token). By default we recommend schema changes be reviewed and applied manually before merging; only opt in to automatic schema commands if you accept their elevated authority and review every production update. A failing migration command prevents the deployment command from running. Do not run this against a preview or a different account. Keep previews disabled.
+After automatic deployment, run the [endpoint checks](cloudflare-worker.md#7-check-that-the-endpoint-works), including `stats`, and refresh your MCP clients. For new releases with editing/history, see [the history guide](edit-history.md).
 
 ## 5. Backup and rollback
 
 - Before a data-changing release, pause writers and record the D1 [Time Travel bookmark](https://developers.cloudflare.com/d1/reference/time-travel/) (Free retention currently seven days). Restoring it overwrites the database and does not restore any R2 object.
 - For durable backups, retain all D1 metadata, payloads and index data plus the corresponding private R2 objects. Cloudflare's ordinary [D1 SQL export](https://developers.cloudflare.com/d1/best-practices/import-export-data/) does not support databases with virtual tables, including FTS5. **Do not drop the production search index to obtain an export**; it may contain original extracted text not stored elsewhere. A complete logical backup must separately capture the searchable data as well as the item rows and R2 bytes/keys, and be restored and tested on a disposable deployment. SMS does not yet include a full cloud backup utility. D1 Time Travel alone is not a permanent or cross-service backup.
 - Protect your backups and encryption key. Loss of the key makes encrypted entries unrecoverable.
-- For code regressions, pause automatic deployments in the dashboard and select a previous compatible Worker version using [Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/). Worker rollback does not roll back D1 or R2; never blindly restore older code against an incompatible schema.
+- For code regressions, pause automatic deployments in the dashboard and select a previous compatible Worker version using [Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/). Worker rollback does not roll back D1 or R2; older Worker versions can read current entries after the additive history upgrade but do not account for archived payload in caps. After using edits, avoid writes through older builds until a compatible version is active again.
 - For a bad data migration, first reconcile D1 and R2 before attempting a restore. Keep the existing database and bucket until recovery is verified.
 
 You can disconnect the Git integration at any time and continue deploying manually with Wrangler. Disconnecting builds does not move your data or remove the Worker. Keep your Cloudflare account, local configuration and export strategy under your control.

@@ -17,8 +17,8 @@ Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give 
 - **Free personal cloud memory.** Run it on Cloudflare Workers Free with D1 and R2 Standard free usage. No VPS, Docker host, paid database, or custom domain required. Check [allowances and billing](docs/cloudflare-costs.md): R2 activation needs a billing profile and overages can cost money.
 - **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
 - **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
-- **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. [Here's how to stay up to date](docs/cloudflare-updates.md).
-- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Get the original bytes back, unchanged.
+- **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
+- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Correct a shared record without losing previous versions: [versioned edits and history](docs/edit-history.md).
 - **Optional local encryption and read-only access.** Independent read/write credentials; the local stdio client offers end-to-end encryption for entries shared between trusted local agents using the same key.
 
 Model subscriptions and API usage are separate. Not every consumer chatbot accepts arbitrary MCP servers or fixed Bearer tokens. See [client requirements](docs/connect-agents.md) before configuring an agent.
@@ -53,7 +53,9 @@ Hosting in your Cloudflare account means that you own and control the resources,
 | --- | --- |
 | `put` | Save a note or original file, get a stable ID. |
 | `search` | Find matching entries by keyword, with short excerpts. |
-| `get` | Retrieve the unmodified original. |
+| `get` | Retrieve the original bytes for the current or a previous revision. |
+| `edit` | Replace an entry without losing its previous versions. |
+| `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
 | `stats` | Cloudflare Worker: inspect payload totals and configured safety caps. |
 
@@ -125,6 +127,7 @@ Cloudflare usage limits and application payload safeguards are different: see [c
 - [Connect your agents](docs/connect-agents.md)
 - [Linux VPS](docs/linux-vps.md) · [Cloudflare Tunnel](docs/cloudflare.md) · [Local](docs/local.md)
 - [Local stdio client and E2E encryption](docs/local-stdio-e2e.md)
+- [Editing with durable history](docs/edit-history.md)
 - [Tools and limits](docs/tools.md) · [Configuration, security and backups](docs/configuration.md)
 
 Found a bug or have an idea? Open an [issue](https://github.com/Anton4ikk/shared-memory-storage/issues).

@@ -39,7 +39,7 @@ A put at the warning level returns a warning string. A put estimated to exceed a
 
 - D1's physical footprint includes metadata, duplicate searchable text, FTS index pages and database overhead, not just original bytes. It can reach 500 MB before SMS reaches the default 450 MiB payload cap.
 - Concurrent writes can race the current usage estimate. Operations may also leave residual data if cross-service cleanup fails. SMS's counters do not track objects outside its own D1 index.
-- Each put scans tracked items for totals, so a growing store can consume D1 read-row quota more quickly; `stats` polls also read rows. Avoid unnecessary polling and excessive tiny entries.
+- Each put and edit scans current and historical payloads for totals, so a growing store can consume D1 read-row quota more quickly; `stats` polls also read rows. Historical content remains stored and counts toward payload caps. Cold migration checks use a few D1 calls per binding; warm requests skip them. Avoid unnecessary polling and excessive tiny entries.
 - Other Workers, databases and buckets share Cloudflare allowances; retrieval operations and builds are separate from stored payload totals.
 - Provider prices, free allowances and the behavior of paid plans may change.
 
@@ -51,7 +51,7 @@ For a new deployment with a strict preference for $0, keep Workers Free, R2 Stan
 2. **D1:** Storage & databases → D1 → your database → Metrics. Watch rows read/written and database size.
 3. **R2:** Storage & databases → R2 → Overview. Check storage class, stored data and operation volumes.
 4. **Billing:** Manage Account → Billing → Billable Usage → Create budget alert. Choose a low dollar threshold and your email. [Budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) are available to pay-as-you-go accounts; Cloudflare may also offer product-specific notifications. Alerts inform you; they don't guarantee blocking or a zero invoice. [Workers spending limits](https://developers.cloudflare.com/billing/manage/spend-management/) do not cover R2.
-5. **SMS:** ask an authorized client to call `stats` when needed. Keep a backup before altering or deleting data; remember that current entries are not automatically expired.
+5. **SMS:** ask an authorized client to call `stats` when needed. Keep a backup before altering or deleting data; remember that current entries and historical revisions are not automatically expired.
 
 If you approach a quota, pause automated clients or reduce polling, investigate the real usage in Cloudflare, and decide before changing plans. Do not remove authentication or expose the bucket publicly.
 
