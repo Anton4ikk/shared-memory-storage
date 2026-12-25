@@ -1,8 +1,9 @@
 import { ensureSchema } from "./migrations.js";
+import { cloudflareUsage } from "./usage.js";
 
 const SERVER_INFO = {
   name: "Shared Memory Storage",
-  version: "0.4.0",
+  version: "0.5.0",
 };
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -150,7 +151,7 @@ const TOOLS = [
   {
     name: "stats",
     description:
-      "Return stored item counts, D1 and R2 payload sizes, and configured storage limits.",
+      "Return stored item counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -192,6 +193,13 @@ TOOLS.push({
     additionalProperties: false,
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
+});
+
+TOOLS.push({
+  name: "usage",
+  description: "Optional Cloudflare account-wide quota estimates (write token only; separate analytics token required). Not a bill or exact remaining quota.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, openWorldHint: true },
 });
 
 function parsePositiveInt(value, fallback) {
@@ -412,7 +420,7 @@ const CURRENT_REVISION = "COALESCE((SELECT MAX(h.revision) FROM item_history h W
 const CURRENT_VERSION_AT = "COALESCE((SELECT h.replaced_at FROM item_history h WHERE h.id = i.id ORDER BY h.revision DESC LIMIT 1), i.created_at)";
 
 async function getUsageTotals(db) {
-  const row = await db
+  const response = await db
     .prepare(
       `SELECT
         COALESCE(SUM(CASE WHEN archived = 0 THEN 1 ELSE 0 END), 0) AS total_items,
@@ -425,9 +433,11 @@ async function getUsageTotals(db) {
         COALESCE(SUM(CASE WHEN storage = 'r2' THEN bytes ELSE 0 END), 0) AS r2_payload_bytes
       FROM (${PAYLOAD_ROWS})`,
     )
-    .first();
+    .all();
+  const row = response.results?.[0];
 
   return {
+    d1_database_bytes: typeof response.meta?.size_after === "number" && Number.isFinite(response.meta.size_after) && response.meta.size_after >= 0 ? response.meta.size_after : null,
     total_items: Number(row?.total_items ?? 0),
     historical_revisions: Number(row?.historical_revisions ?? 0),
     d1_history_bytes: Number(row?.d1_history_bytes ?? 0),
@@ -897,6 +907,9 @@ async function handleToolCall(params, role, env) {
       return handleList(args, env);
     case "stats":
       return handleStats(env);
+    case "usage":
+      requireWrite(role); // account-wide analytics are owner opt-in, not ordinary read access
+      return cloudflareUsage(env);
     case "edit":
       return handleEdit(args, role, env);
     case "history":

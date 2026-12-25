@@ -141,7 +141,7 @@ export const TOOLS = [
   {
     name: "stats",
     description:
-      "Return stored item counts, D1 and R2 payload sizes, and configured storage limits.",
+      "Return stored item counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -183,6 +183,13 @@ TOOLS.push({
     additionalProperties: false,
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
+});
+
+TOOLS.push({
+  name: "usage",
+  description: "Optional Cloudflare account-wide quota estimates (write token only; separate analytics token required). Not a bill or exact remaining quota.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, openWorldHint: true },
 });
 
 function hasControlChars(str) {
@@ -294,6 +301,8 @@ export class SharedMemoryProxy {
         return this.list(args);
       case "stats":
         return this.stats(args);
+      case "usage":
+        return this.remote.callTool("usage", args);
       case "edit":
         return this.edit(args);
       case "history":

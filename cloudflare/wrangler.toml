@@ -20,3 +20,6 @@ bucket_name = "sms-storage"
 # SMS_R2_WARN_BYTES = "1610612736"
 # SMS_R2_MAX_BYTES = "2147483648"
 # SMS_ALLOWED_ORIGINS = ""
+
+# Optional usage() account-wide analytics. Set token as Worker Secret, never in vars.
+# SMS_CF_ACCOUNT_ID = ""

@@ -58,7 +58,7 @@ function createMockD1(initialSql = schemaSql, sharedDb = null) {
         },
         async all() {
           const rows = db.prepare(sql).all(...bound).map(normalizeRow);
-          return { success: true, results: rows };
+          return { success: true, results: rows, meta: { size_after: db.prepare("PRAGMA page_count").get().page_count * db.prepare("PRAGMA page_size").get().page_size } };
         },
         async run() { return stmt._run(); },
         _run() {
@@ -209,7 +209,7 @@ test("MCP protocol methods: initialize, notifications/initialized, tools/list", 
   });
   assert.equal(list.status, 200);
   const names = list.json.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["put", "search", "get", "list", "stats", "edit", "history"]);
+  assert.deepEqual(names, ["put", "search", "get", "list", "stats", "edit", "history", "usage"]);
 });
 
 test("put small text -> D1, Unicode/Russian FTS5 search, get exact bytes", async () => {
@@ -832,4 +832,36 @@ test("migration DDL and marker roll back together; lost commit response is safe 
   assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
   env.DB.batch = async () => { throw Error("successful migration should not be repeated"); };
   assert.equal(result(await callTool(env,"stats",{})).total_items,0);
+});
+
+test("stats gives physical D1 bytes without additional storage query or analytics token", async () => {
+  const env = makeEnv();
+  await callTool(env, "put", { name: "test", text: "hello" });
+  let calls = 0;
+  const prepare = env.DB.prepare;
+  env.DB.prepare = sql => { calls++; return prepare(sql); };
+  const stats = result(await callTool(env, "stats", {}, { token: READ_TOKEN }));
+  assert.equal(calls, 1);
+  assert.equal(stats.d1_payload_bytes, 5);
+  assert.ok(stats.d1_database_bytes > stats.d1_payload_bytes);
+  const unconfigured = result(await callTool(env, "usage", {}));
+  assert.equal(unconfigured.status, "not_configured");
+  assert.equal(calls, 1);
+});
+
+test("usage rejects read-only, unauthenticated and arbitrary inputs before external access", async () => {
+  const env = makeEnv({ SMS_CF_ACCOUNT_ID: "a".repeat(32), SMS_CF_ANALYTICS_TOKEN: "dummy-token" });
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw Error("unexpected"); };
+  try {
+    assert.equal((await callTool(env,"usage",{}, {token: READ_TOKEN})).isError,true);
+    const unauth = await rpc(env, { jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "usage", arguments: {}} }, {token: null});
+    assert.equal(unauth.status, 401);
+    assert.equal((await callTool(env,"usage",{query:"arbitrary"})).isError,true);
+    assert.equal(calls,0);
+    const write = result(await callTool(env,"usage",{}));
+    assert.equal(write.status,"unavailable");
+    assert.equal(calls,5);
+  } finally { globalThis.fetch = original; }
 });

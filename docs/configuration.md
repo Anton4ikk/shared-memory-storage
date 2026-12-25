@@ -2,8 +2,10 @@
 
 | Variable | Purpose |
 | --- | --- |
-| `SMS_WRITE_TOKEN` | Required. Allows put, search, and get. |
-| `SMS_READ_TOKEN` | Optional and distinct from the write token. Allows search and get only. |
+| `SMS_WRITE_TOKEN` | Required. Allows storage reads/writes; Cloudflare usage summaries if configured. |
+| `SMS_READ_TOKEN` | Optional and distinct from the write token. Allows storage reads (including list/stats on Cloudflare), not account analytics. |
+| `SMS_CF_ACCOUNT_ID` | Optional Cloudflare-only account ID for [usage](cloudflare-usage.md). |
+| `SMS_CF_ANALYTICS_TOKEN` | Optional Cloudflare-only Worker Secret: Account Analytics Read, one account. All SMS write-token holders can view the account-wide totals if enabled. |
 | `SMS_ALLOWED_ORIGINS` | Comma-separated exact trusted origins for requests that send an Origin header. By default, any request with that header is rejected. |
 | `SMS_DB` | Database file. When running Python directly, defaults to `data/sms.sqlite3`. The Docker image uses `/data/sms.sqlite3`. |
 | `SMS_HOST`, `SMS_PORT` | Python's bind address and port; defaults to `127.0.0.1:8000`. The container listens on port 8000 internally and Compose publishes only on host loopback. |

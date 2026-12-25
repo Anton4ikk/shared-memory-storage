@@ -26,7 +26,7 @@ The R2 Standard storage overage rate changes from $0.015 to $0.0185/GB-month for
 
 ## Application safeguards versus actual billing
 
-The Worker has conservative defaults to limit **tracked payload bytes**. Query `stats` from any authorized client to see tracked counts and active limits.
+The Worker has conservative defaults to limit **tracked payload bytes**. Query `stats` from any authorized client to see tracked counts, observed physical D1 bytes (via result metadata when available), and active limits.
 
 | SMS setting | Warning | Refusal threshold |
 | --- | ---: | ---: |
@@ -51,7 +51,7 @@ For a new deployment with a strict preference for $0, keep Workers Free, R2 Stan
 2. **D1:** Storage & databases → D1 → your database → Metrics. Watch rows read/written and database size.
 3. **R2:** Storage & databases → R2 → Overview. Check storage class, stored data and operation volumes.
 4. **Billing:** Manage Account → Billing → Billable Usage → Create budget alert. Choose a low dollar threshold and your email. [Budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) are available to pay-as-you-go accounts; Cloudflare may also offer product-specific notifications. Alerts inform you; they don't guarantee blocking or a zero invoice. [Workers spending limits](https://developers.cloudflare.com/billing/manage/spend-management/) do not cover R2.
-5. **SMS:** ask an authorized client to call `stats` when needed. Keep a backup before altering or deleting data; remember that current entries and historical revisions are not automatically expired.
+5. **SMS:** ask an authorized client to call `stats` when needed. For optional account-wide quota estimates, enable [`usage`](cloudflare-usage.md) with a separate read-only Cloudflare analytics token; it is restricted to the SMS write token. Keep a backup before altering or deleting data; remember that current entries and historical revisions are not automatically expired.
 
 If you approach a quota, pause automated clients or reduce polling, investigate the real usage in Cloudflare, and decide before changing plans. Do not remove authentication or expose the bucket publicly.
 
