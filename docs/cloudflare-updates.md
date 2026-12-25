@@ -40,7 +40,7 @@ Node 24 runs the Worker test suite using built-in SQLite. The repository has no 
 Disable non-production previews unless you have separate test resources and tokens. Never direct untrusted branch builds to the production memory.
 
 5. Save the settings and trigger a build (push an approved commit to main, or use the dashboard's build trigger if available).
-6. In **Deployments → Build history**, confirm the build and deploy succeeded. Verify the active version, then run the [read-only endpoint checks](cloudflare-worker.md#7-check-that-the-endpoint-works). Refresh your MCP connections when tool definitions change.
+6. In **Deployments → Build history**, confirm the build and deploy succeeded. Verify the active version, then run the [read-only endpoint checks](cloudflare-worker.md#7-check-that-the-endpoint-works). [Refresh your MCP tool catalogues](connect-agents.md#refresh-mcp-tools-after-a-server-update) when tool definitions change.
 
 Cloudflare manages the build and deployment settings in your account; the Wrangler file describes runtime bindings. Official docs: [connect an existing Worker](https://developers.cloudflare.com/workers/ci-cd/builds/), [build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), [GitHub access](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/github-integration/) and [build branches](https://developers.cloudflare.com/workers/ci-cd/builds/build-branches/).
 
@@ -66,7 +66,7 @@ The Worker maintains a version marker (`sms_schema_migrations`) and applies orde
 
 Optional manual initialization of a **fresh** database is still supported with `npx wrangler d1 execute sms-db --remote --file=./schema.sql` (use your actual name). Existing installations do not need this step. Do not drop or recreate your database. Incompatible, destructive or large backfill migrations are not covered by this automatic strategy; follow release-specific procedures instead.
 
-After automatic deployment, run the [endpoint checks](cloudflare-worker.md#7-check-that-the-endpoint-works), including `stats`, and refresh your MCP clients. For new releases with editing/history, see [the history guide](edit-history.md).
+After automatic deployment, run the [endpoint checks](cloudflare-worker.md#7-check-that-the-endpoint-works), including `stats`, and [refresh your MCP clients](connect-agents.md#refresh-mcp-tools-after-a-server-update). For new releases with editing/history, see [the history guide](edit-history.md).
 
 ## 5. Backup and rollback
 
