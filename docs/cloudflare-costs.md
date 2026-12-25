@@ -39,7 +39,7 @@ A put at the warning level returns a warning string. A put estimated to exceed a
 
 - D1's physical footprint includes metadata, duplicate searchable text, FTS index pages and database overhead, not just original bytes. It can reach 500 MB before SMS reaches the default 450 MiB payload cap.
 - Concurrent writes can race the current usage estimate. Operations may also leave residual data if cross-service cleanup fails. SMS's counters do not track objects outside its own D1 index.
-- Each put and edit scans current and historical payloads for totals, so a growing store can consume D1 read-row quota more quickly; `stats` polls also read rows. Historical content remains stored and counts toward payload caps. Cold migration checks use a few D1 calls per binding; warm requests skip them. Avoid unnecessary polling and excessive tiny entries.
+- Each put and edit scans current and historical payloads for totals, so a growing store can consume D1 read-row quota more quickly; `stats` polls also read rows. Historical data remains recoverable and counts at its physically retained size (snapshots and delta bytes). Compaction shifts small R2 revision patches into D1 and increases reconstruction reads/CPU; see [history](edit-history.md#compact-histories-060). Cold migration checks use a few D1 calls per binding; warm requests skip them. Avoid unnecessary polling and excessive tiny entries.
 - Other Workers, databases and buckets share Cloudflare allowances; retrieval operations and builds are separate from stored payload totals.
 - Provider prices, free allowances and the behavior of paid plans may change.
 

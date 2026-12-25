@@ -1,9 +1,10 @@
+import { CHECKPOINT_INTERVAL, MAX_DELTA_BYTES, reverseDelta, applyDelta } from "./delta.js";
 import { ensureSchema } from "./migrations.js";
 import { cloudflareUsage } from "./usage.js";
 
 const SERVER_INFO = {
   name: "Shared Memory Storage",
-  version: "0.5.0",
+  version: "0.6.0",
 };
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -414,7 +415,7 @@ function formatMiB(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + " MiB";
 }
 
-const PAYLOAD_ROWS = "SELECT storage, bytes, 0 AS archived FROM items UNION ALL SELECT storage, bytes, 1 AS archived FROM item_history";
+const PAYLOAD_ROWS = "SELECT CASE WHEN f.patch IS NULL THEN i.storage ELSE 'd1' END AS storage, COALESCE(length(f.patch),i.bytes) AS bytes, i.bytes AS logical_bytes, 0 AS archived FROM items i LEFT JOIN item_forward_delta f ON f.id=i.id AND f.revision=(SELECT COALESCE(MAX(h.revision),0)+1 FROM item_history h WHERE h.id=i.id) UNION ALL SELECT CASE WHEN f.patch IS NULL THEN h.storage ELSE 'd1' END AS storage, COALESCE(length(f.patch),length(d.patch),h.bytes) AS bytes, h.bytes AS logical_bytes, 1 AS archived FROM item_history h LEFT JOIN item_history_delta d ON d.id=h.id AND d.revision=h.revision LEFT JOIN item_forward_delta f ON f.id=h.id AND f.revision=h.revision";
 const CAPACITY_SQL = `(SELECT COALESCE(SUM(bytes), 0) FROM (${PAYLOAD_ROWS}) WHERE storage = ?) + ? <= ?`;
 const CURRENT_REVISION = "COALESCE((SELECT MAX(h.revision) FROM item_history h WHERE h.id = i.id), 0) + 1";
 const CURRENT_VERSION_AT = "COALESCE((SELECT h.replaced_at FROM item_history h WHERE h.id = i.id ORDER BY h.revision DESC LIMIT 1), i.created_at)";
@@ -427,6 +428,8 @@ async function getUsageTotals(db) {
         COALESCE(SUM(CASE WHEN archived = 0 AND storage = 'd1' THEN 1 ELSE 0 END), 0) AS d1_items,
         COALESCE(SUM(CASE WHEN archived = 0 AND storage = 'r2' THEN 1 ELSE 0 END), 0) AS r2_items,
         COALESCE(SUM(archived), 0) AS historical_revisions,
+        COALESCE(SUM(logical_bytes),0) AS logical_payload_bytes,
+        COALESCE(SUM(logical_bytes-bytes),0) AS payload_saved_bytes,
         COALESCE(SUM(CASE WHEN archived = 1 AND storage = 'd1' THEN bytes ELSE 0 END), 0) AS d1_history_bytes,
         COALESCE(SUM(CASE WHEN archived = 1 AND storage = 'r2' THEN bytes ELSE 0 END), 0) AS r2_history_bytes,
         COALESCE(SUM(CASE WHEN storage = 'd1' THEN bytes ELSE 0 END), 0) AS d1_payload_bytes,
@@ -440,6 +443,8 @@ async function getUsageTotals(db) {
     d1_database_bytes: typeof response.meta?.size_after === "number" && Number.isFinite(response.meta.size_after) && response.meta.size_after >= 0 ? response.meta.size_after : null,
     total_items: Number(row?.total_items ?? 0),
     historical_revisions: Number(row?.historical_revisions ?? 0),
+    logical_payload_bytes: Number(row?.logical_payload_bytes ?? 0),
+    payload_saved_bytes: Number(row?.payload_saved_bytes ?? 0),
     d1_history_bytes: Number(row?.d1_history_bytes ?? 0),
     r2_history_bytes: Number(row?.r2_history_bytes ?? 0),
     d1_items: Number(row?.d1_items ?? 0),
@@ -638,17 +643,44 @@ async function handleEdit(args, role, env) {
   }
   await ensureSchema(env.DB);
   const current = await env.DB.prepare(
-    `SELECT i.media_type, ${CURRENT_REVISION} AS revision FROM items i WHERE i.id = ?`,
+    `SELECT i.media_type, i.storage, i.bytes, CASE WHEN i.storage = 'd1' AND i.bytes <= ${MAX_DELTA_BYTES} THEN i.data ELSE NULL END AS data, COALESCE(s.body, '') AS index_text, ${CURRENT_REVISION} AS revision FROM items i LEFT JOIN items_search s ON s.rowid=i.rowid WHERE i.id = ?`,
   ).bind(id).first();
   if (!current) throw new Error("No entry with that ID.");
   if (Number(current.revision) !== expected) throw new Error("Revision conflict. Read current entry and retry.");
   if ((current.media_type === E2E_MEDIA_TYPE) !== (mediaType === E2E_MEDIA_TYPE)) {
     throw new Error("An edit cannot change the entry's encryption mode.");
   }
-  const warning = await capacity(env, storage, dataBytes, limits);
+  // Inline revisions only; R2 and ciphertext remain immutable full snapshots.
+  let patch = null, indexFromPayload = false;
+  if (current.storage === "d1" && current.data !== null && mediaType !== E2E_MEDIA_TYPE) {
+    const oldBytes = normalizeBlob(current.data);
+    indexFromPayload = current.index_text.length > 0 &&
+      new TextDecoder().decode(oldBytes).slice(0, MAX_INDEX_CHARS) === current.index_text;
+    if (storage === "d1" && dataBytes.length <= MAX_DELTA_BYTES && expected % CHECKPOINT_INTERVAL !== 0) {
+      patch = reverseDelta(oldBytes, dataBytes);
+    }
+  }
+  let forward = null;
+  // R2 forward patches reference immutable older snapshots; no object is ever deleted to compact history.
+  if (current.storage === "r2" && storage === "r2" && mediaType !== E2E_MEDIA_TYPE &&
+      current.bytes <= 1048576 && dataBytes.length <= 1048576) {
+    const prior = await resolveRevision(id, expected, env);
+    indexFromPayload = current.index_text.length > 0 && new TextDecoder().decode(prior.rawBytes.subarray(0,MAX_INDEX_CHARS*4)).slice(0,MAX_INDEX_CHARS) === current.index_text;
+    if (expected % 4 !== 0) forward = reverseDelta(dataBytes, prior.rawBytes);
+    if (forward && forward.length > MAX_DELTA_BYTES) forward = null;
+  }
+  let physicalStorage = forward ? "d1" : storage;
+  let increment = forward ? forward.length : dataBytes.byteLength - (patch ? Number(current.bytes) - patch.length : 0);
+  let warning;
+  try { warning = await capacity(env, physicalStorage, { byteLength: increment }, limits); }
+  catch (error) {
+    if (!forward || !String(error).includes("D1 payload cap reached")) throw error;
+    forward = null; physicalStorage = storage; increment = dataBytes.byteLength;
+    warning = await capacity(env, storage, dataBytes, limits);
+  }
   const editId = generateHexId();
   const now = new Date().toISOString();
-  const r2Key = storage === "r2" ? `items/${id}/${editId}` : null;
+  const r2Key = storage === "r2" && !forward ? `items/${id}/${editId}` : null;
   await stageR2(env, r2Key, dataBytes, mediaType);
 
   // The archival insert is the CAS gate. The unique edit_id enables subsequent
@@ -659,13 +691,19 @@ async function handleEdit(args, role, env) {
     env.DB.prepare(
       `INSERT INTO item_history
        (id, revision, edit_id, name, media_type, bytes, storage, data, r2_key, created_at, version_at, replaced_at, index_text)
-       SELECT i.id, ?, ?, i.name, i.media_type, i.bytes, i.storage, i.data, i.r2_key,
-              i.created_at, ${CURRENT_VERSION_AT}, ?, COALESCE(s.body, '')
+       SELECT i.id, ?, ?, i.name, i.media_type, i.bytes, i.storage, CASE WHEN ? THEN NULL ELSE i.data END, i.r2_key,
+              i.created_at, ${CURRENT_VERSION_AT}, ?, CASE WHEN ? THEN '' ELSE COALESCE(s.body, '') END
        FROM items i LEFT JOIN items_search s ON s.rowid = i.rowid
        WHERE i.id = ? AND ${CURRENT_REVISION} = ? AND i.media_type = ?
          AND ${CAPACITY_SQL}`,
-    ).bind(expected, editId, now, id, expected, current.media_type,
-      storage, dataBytes.byteLength, capFor(storage, limits)),
+    ).bind(expected, editId, patch ? 1 : 0, now, indexFromPayload ? 1 : 0, id, expected, current.media_type,
+      physicalStorage, increment, capFor(physicalStorage, limits)),
+    env.DB.prepare(`INSERT OR IGNORE INTO item_history_delta(id,revision,patch,original_bytes,index_from_payload)
+      SELECT ?,?,?,?,? WHERE ? AND ${gate}`)
+      .bind(id,expected,patch,Number(current.bytes),indexFromPayload ? 1 : 0,patch || indexFromPayload ? 1 : 0,id,editId),
+    env.DB.prepare(`INSERT OR IGNORE INTO item_forward_delta(id,revision,patch)
+      SELECT ?,?,? WHERE ? AND ${gate}`)
+      .bind(id,expected+1,forward,forward ? 1 : 0,id,editId),
     env.DB.prepare(
       `UPDATE items SET name = ?, media_type = ?, bytes = ?, storage = ?, data = ?, r2_key = ?
        WHERE id = ? AND ${gate}`,
@@ -744,39 +782,67 @@ async function handleSearch(args, env) {
   return { items };
 }
 
-async function handleGet(args, env) {
-  const id = parseId(args?.id);
-  const revision = args?.revision === undefined || args?.revision === null ? null : parseRevision(args.revision);
-  await ensureSchema(env.DB);
-  const row = await env.DB.prepare(
-    `SELECT * FROM (
-        SELECT i.id, i.name, i.media_type, i.bytes, i.storage, i.data, i.r2_key, i.created_at,
-               ${CURRENT_REVISION} AS revision, ${CURRENT_VERSION_AT} AS version_at
-        FROM items i WHERE i.id = ?
+async function resolveRevision(id, revision, env) {
+  // Select a bounded range in one D1 snapshot. Current lookups include the
+  // latest checkpoint range; explicit history can be reverse-inline or forward-R2.
+  const response = await env.DB.prepare(
+    `WITH current AS (
+        SELECT i.id,i.name,i.media_type,i.bytes,i.storage,i.data,i.r2_key,i.created_at,
+               ${CURRENT_REVISION} AS revision,${CURRENT_VERSION_AT} AS version_at,NULL AS patch
+        FROM items i WHERE i.id=?
+      ), versions AS (
+        SELECT c.*,f.patch AS forward FROM current c LEFT JOIN item_forward_delta f ON f.id=c.id AND f.revision=c.revision
         UNION ALL
-        SELECT id, name, media_type, bytes, storage, data, r2_key, created_at, revision, version_at
-        FROM item_history WHERE id = ? AND revision = ?
-      ) WHERE ? IS NULL OR revision = ?`,
-  ).bind(id, id, revision, revision, revision).first();
-
-  if (!row) {
-    throw new Error("No entry with that ID.");
-  }
-
+        SELECT h.id,h.name,h.media_type,h.bytes,h.storage,h.data,h.r2_key,h.created_at,h.revision,h.version_at,d.patch,f.patch AS forward
+        FROM item_history h LEFT JOIN item_history_delta d ON d.id=h.id AND d.revision=h.revision
+        LEFT JOIN item_forward_delta f ON f.id=h.id AND f.revision=h.revision
+        WHERE h.id=? AND h.revision BETWEEN COALESCE(?,(SELECT revision FROM current))-? AND COALESCE(?,(SELECT revision FROM current))+?
+      ), target AS (SELECT revision,patch,forward FROM versions WHERE revision=COALESCE(?,(SELECT revision FROM current)))
+      SELECT v.* FROM versions v JOIN target t ON v.revision=t.revision OR
+       (t.patch IS NOT NULL AND v.revision>t.revision AND v.revision<=t.revision+?) OR
+       (t.forward IS NOT NULL AND v.revision<t.revision AND v.revision>=t.revision-?)
+      ORDER BY v.revision`,
+  ).bind(id,id,revision,4,revision,CHECKPOINT_INTERVAL,revision,CHECKPOINT_INTERVAL,4).all();
+  const chain = response.results || [];
+  const row = revision === null ? chain[chain.length-1] : chain.find(v=>Number(v.revision)===revision);
+  if (!row) throw Error("No entry with that ID.");
   let rawBytes;
-  if (row.storage === "r2") {
-    if (!env.BUCKET) {
-      throw new Error("R2 bucket binding is not configured.");
-    }
-    const obj = await env.BUCKET.get(row.r2_key);
-    if (!obj) {
-      throw new Error("Stored R2 object not found.");
-    }
-    rawBytes = new Uint8Array(await obj.arrayBuffer());
-  } else {
-    rawBytes = normalizeBlob(row.data);
+  async function full(v) {
+    if (v.storage === "d1") return normalizeBlob(v.data);
+    if (!env.BUCKET) throw Error("R2 bucket binding is not configured.");
+    const obj = await env.BUCKET.get(v.r2_key);
+    if (!obj) throw Error("Stored R2 object not found.");
+    return new Uint8Array(await obj.arrayBuffer());
   }
+  if (row.forward !== null) {
+    const end=chain.indexOf(row);
+    let base=end;
+    while(base>=0 && chain[base].forward!==null) base--;
+    if(base<0 || end-base>4 || chain[base].patch!==null) throw Error("Revision checkpoint unavailable.");
+    rawBytes=await full(chain[base]);
+    for(let i=base+1;i<=end;i++){
+      if(Number(chain[i].revision)!==Number(chain[i-1].revision)+1) throw Error("Revision chain incomplete.");
+      rawBytes=applyDelta(rawBytes,normalizeBlob(chain[i].forward),Number(chain[i].bytes));
+    }
+  } else if(row.patch!==null) {
+    let end=chain.indexOf(row);
+    while(end<chain.length && chain[end].patch!==null) end++;
+    if(end>=chain.length || end-chain.indexOf(row)>CHECKPOINT_INTERVAL || chain[end].forward!==null || chain[end].storage!=="d1") throw Error("Revision checkpoint unavailable.");
+    rawBytes=await full(chain[end]);
+    for(let i=end-1;i>=chain.indexOf(row);i--){
+      if(Number(chain[i+1].revision)!==Number(chain[i].revision)+1) throw Error("Revision chain incomplete.");
+      rawBytes=applyDelta(rawBytes,normalizeBlob(chain[i].patch),Number(chain[i].bytes));
+    }
+  } else rawBytes=await full(row);
+  if(rawBytes.length!==Number(row.bytes)) throw Error("Stored revision size mismatch.");
+  return {row,rawBytes};
+}
 
+async function handleGet(args, env) {
+  const id=parseId(args?.id);
+  const revision=args?.revision==null ? null : parseRevision(args.revision);
+  await ensureSchema(env.DB);
+  const {row,rawBytes}=await resolveRevision(id,revision,env);
   return {
     id: row.id,
     name: row.name,
