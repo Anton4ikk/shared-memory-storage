@@ -1,3 +1,5 @@
+import { ensureSchema } from "./migrations.js";
+
 const SERVER_INFO = {
   name: "Shared Memory Storage",
   version: "0.4.0",
@@ -582,6 +584,7 @@ async function handlePut(args, role, env) {
   requireWrite(role);
   const limits = getLimits(env);
   const { name, mediaType, dataBytes, indexText, storage } = parseOriginal(args, limits);
+  await ensureSchema(env.DB);
   const warning = await capacity(env, storage, dataBytes, limits);
   const docId = generateHexId();
   const createdAt = new Date().toISOString();
@@ -613,14 +616,6 @@ async function handleEdit(args, role, env) {
   if (expected >= Number.MAX_SAFE_INTEGER) throw new Error("Revision limit reached.");
   const limits = getLimits(env);
   const { name, mediaType, dataBytes, indexText, storage } = parseOriginal(args, limits, true);
-  const current = await env.DB.prepare(
-    `SELECT i.media_type, ${CURRENT_REVISION} AS revision FROM items i WHERE i.id = ?`,
-  ).bind(id).first();
-  if (!current) throw new Error("No entry with that ID.");
-  if (Number(current.revision) !== expected) throw new Error("Revision conflict. Read current entry and retry.");
-  if ((current.media_type === E2E_MEDIA_TYPE) !== (mediaType === E2E_MEDIA_TYPE)) {
-    throw new Error("An edit cannot change the entry's encryption mode.");
-  }
   if (mediaType === E2E_MEDIA_TYPE) {
     // The server cannot authenticate ciphertext; it can reject plaintext
     // replacements and obvious unencrypted metadata. The keyed client verifies.
@@ -630,6 +625,15 @@ async function handleEdit(args, role, env) {
         (indexText && !/^[a-f0-9]{16}(?: [a-f0-9]{16})*$/.test(indexText))) {
       throw new Error("Encrypted edits require a valid opaque envelope and metadata.");
     }
+  }
+  await ensureSchema(env.DB);
+  const current = await env.DB.prepare(
+    `SELECT i.media_type, ${CURRENT_REVISION} AS revision FROM items i WHERE i.id = ?`,
+  ).bind(id).first();
+  if (!current) throw new Error("No entry with that ID.");
+  if (Number(current.revision) !== expected) throw new Error("Revision conflict. Read current entry and retry.");
+  if ((current.media_type === E2E_MEDIA_TYPE) !== (mediaType === E2E_MEDIA_TYPE)) {
+    throw new Error("An edit cannot change the entry's encryption mode.");
   }
   const warning = await capacity(env, storage, dataBytes, limits);
   const editId = generateHexId();
@@ -697,6 +701,7 @@ async function handleSearch(args, env) {
     throw new Error("Query must contain 1 to 16 words.");
   }
 
+  await ensureSchema(env.DB);
   const expression = tokens.map((word) => '"' + word.replaceAll('"', '""') + '"').join(" AND ");
   const res = await env.DB.prepare(
     `SELECT
@@ -732,6 +737,7 @@ async function handleSearch(args, env) {
 async function handleGet(args, env) {
   const id = parseId(args?.id);
   const revision = args?.revision === undefined || args?.revision === null ? null : parseRevision(args.revision);
+  await ensureSchema(env.DB);
   const row = await env.DB.prepare(
     `SELECT * FROM (
         SELECT i.id, i.name, i.media_type, i.bytes, i.storage, i.data, i.r2_key, i.created_at,
@@ -800,6 +806,7 @@ function parseListArgs(args) {
 async function handleList(args, env) {
   const { limit, cursor } = parseListArgs(args);
 
+  await ensureSchema(env.DB);
   // Newest first by rowid, which only grows. One extra row tells us whether
   // there is a further page without a second COUNT query.
   const res = await env.DB.prepare(
@@ -835,6 +842,7 @@ async function handleHistory(args, env) {
   const limit = args?.limit ?? 10;
   if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new Error("limit must be an integer between 1 and 25.");
   const before = args?.before_revision == null ? null : parseRevision(args.before_revision);
+  await ensureSchema(env.DB);
   const result = await env.DB.prepare(
     `SELECT * FROM (
         SELECT i.id, i.name, i.media_type, i.bytes, i.storage, i.created_at,
@@ -852,6 +860,7 @@ async function handleHistory(args, env) {
 }
 
 async function handleStats(env) {
+  await ensureSchema(env.DB);
   const limits = getLimits(env);
   const usage = await getUsageTotals(env.DB);
   return {
@@ -869,11 +878,14 @@ async function handleStats(env) {
 
 async function handleToolCall(params, role, env) {
   const name = params?.name;
-  const args = params?.arguments ?? {};
+  const args = params?.arguments === undefined ? {} : params.arguments;
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     throw new Error("Tool arguments must be an object.");
   }
 
+  const tool = TOOLS.find(t => t.name === name);
+  if (!tool) throw new Error("Unknown tool.");
+  if (Object.keys(args).some(key => !Object.hasOwn(tool.inputSchema.properties, key))) throw new Error("Unexpected tool argument.");
   switch (name) {
     case "put":
       return handlePut(args, role, env);
@@ -977,6 +989,9 @@ export default {
     }
 
     if (method === "tools/call") {
+      if ((typeof id !== "string" && typeof id !== "number") || !params || typeof params !== "object" || Array.isArray(params)) {
+        return jsonRpcError(id ?? null, -32600, "Invalid Request", 400);
+      }
       try {
         const result = await handleToolCall(params, auth.role, env);
         return jsonResponse({

@@ -14,9 +14,9 @@ const schemaSql = fs.readFileSync(path.join(__dirname, "..", "schema.sql"), "utf
 const WRITE_TOKEN = "w".repeat(48);
 const READ_TOKEN = "r".repeat(48);
 
-function createMockD1() {
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
+function createMockD1(initialSql = schemaSql, sharedDb = null) {
+  const db = sharedDb || new DatabaseSync(":memory:");
+  if (!sharedDb) db.exec(initialSql);
 
   function normalizeRow(row) {
     if (!row) return null;
@@ -552,12 +552,10 @@ function result(r) {
 test("edit retains all originals, metadata, index text; revisions and search stay consistent", async () => {
   const env = makeEnv({ SMS_INLINE_MAX_BYTES: "20" });
   // Simulate a database from before the additive migration.
-  env.DB._db.exec("DROP TABLE item_history");
+  env.DB._db.exec("DROP TABLE item_history; DROP TABLE sms_schema_migrations");
   env.DB._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
     .run("a".repeat(32), "old.md", "text/plain", 5, "d1", Buffer.from("hello"), "2026-01-01T00:00:00Z");
   env.DB._db.prepare("INSERT INTO items_search(rowid,name,body) SELECT rowid,name,? FROM items").run("oldword");
-  env.DB._db.exec(schemaSql);
-  env.DB._db.exec(schemaSql);
   const id = "a".repeat(32);
   const initial = result(await callTool(env, "get", { id }));
   assert.equal(initial.revision, 1);
@@ -753,4 +751,85 @@ test("lost D1 response after successful R2 edit keeps committed payload readable
   assert.equal(result(await callTool(env, "get", { id })).revision, 2);
   assert.equal(Buffer.from(result(await callTool(env, "get", { id })).data_base64, "base64").toString(), "new content");
   assert.equal(Buffer.from(result(await callTool(env, "get", { id, revision: 1 })).data_base64, "base64").toString(), "original");
+});
+
+
+const legacySchema = schemaSql.split("-- Additive migration")[0];
+
+test("fresh and legacy databases upgrade automatically; independent bindings and warm cache", async () => {
+  const db = createMockD1(legacySchema);
+  const a = makeEnv({ DB: db });
+  const b = makeEnv({ DB: createMockD1("", db._db) });
+  const id = "b".repeat(32);
+  db._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
+    .run(id, "legacy", "text/plain", 5, "d1", Buffer.from("hello"), "2026-01-01");
+  db._db.prepare("INSERT INTO items_search(rowid,name,body) SELECT rowid,name,? FROM items").run("legacyword");
+  const [get, search] = await Promise.all([callTool(a, "get", { id }), callTool(b, "search", { query: "legacyword" })]);
+  assert.equal(result(get).revision, 1);
+  assert.equal(result(search).items[0].id, id);
+  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2]);
+  let warmSchemaCalls = 0;
+  let warmPrepare = db.prepare;
+  db.prepare = sql => {
+    if (/sms_schema_migrations|PRAGMA table_info/.test(sql)) warmSchemaCalls++;
+    return warmPrepare(sql);
+  };
+  result(await callTool(a, "stats", {}));
+  result(await callTool(a, "get", { id }));
+  assert.equal(warmSchemaCalls, 0);
+  const fresh = makeEnv({ DB: createMockD1("") });
+  const saved = result(await callTool(fresh, "put", { name: "fresh", text: "hello" }));
+  assert.equal(saved.revision,1);
+  assert.equal(result(await callTool(fresh,"stats",{})).total_items,1);
+  const manual = makeEnv({ DB: createMockD1(schemaSql) });
+  let batches = 0;
+  manual.DB.batch = async () => { batches++; throw Error("not expected"); };
+  assert.equal(result(await callTool(manual,"stats",{})).total_items,0);
+  assert.equal(batches,0);
+});
+
+test("schema writes occur only for authenticated valid storage calls and retry after failure", async () => {
+  const env = makeEnv({ DB: createMockD1(legacySchema) });
+  let calls = 0;
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => { calls++; throw Error("private provider details"); };
+  await rpc(env, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  await rpc(env, { jsonrpc: "2.0", method: "tools/call", params: { name: "stats" } });
+  await rpc(env, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "stats" } }, {token: null});
+  for (const [name,args] of [["bogus",{}],["get",{id:"bad"}],["edit",{id:"bad"}],["put",{name:""}],["history",{id:"bad"}],["list",{limit:0}],["stats",{unexpected:1}],["search",{query:"!"}]]) {
+    assert.equal((await callTool(env,name,args)).isError,true);
+  }
+  assert.equal((await callTool(env,"put",{name:"x",text:"x"},{token:READ_TOKEN})).isError,true);
+  assert.equal(calls,0);
+  const failed = await callTool(env,"stats",{});
+  assert.equal(failed.isError,true);
+  assert.match(failed.content[0].text,/schema upgrade unavailable/i);
+  assert.doesNotMatch(failed.content[0].text,/private provider/);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
+  env.DB.batch = batch;
+  assert.equal(result(await callTool(env,"stats",{})).total_items,0);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+});
+
+test("partially incorrect schema and future marker fail closed without rewriting tables", async () => {
+  const partial = makeEnv({ DB: createMockD1(legacySchema+"CREATE TABLE item_history(id TEXT PRIMARY KEY)") });
+  assert.equal((await callTool(partial,"stats",{})).isError,true);
+  assert.equal(partial.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
+  const future = makeEnv();
+  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(3)");
+  assert.equal((await callTool(future,"stats",{})).isError,true);
+});
+
+
+test("migration DDL and marker roll back together; lost commit response is safe to retry", async () => {
+  const env = makeEnv({ DB: createMockD1(legacySchema) });
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => batch([...statements, env.DB.prepare("INSERT INTO nonexistent VALUES (1)")]);
+  assert.equal((await callTool(env,"stats",{})).isError,true);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('sms_schema_migrations','item_history')").get().n,0);
+  env.DB.batch = async statements => { await batch(statements); throw Error("response lost"); };
+  assert.equal((await callTool(env,"stats",{})).isError,true);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+  env.DB.batch = async () => { throw Error("successful migration should not be repeated"); };
+  assert.equal(result(await callTool(env,"stats",{})).total_items,0);
 });

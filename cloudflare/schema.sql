@@ -32,3 +32,8 @@ CREATE TABLE IF NOT EXISTS item_history (
   index_text TEXT NOT NULL,
   PRIMARY KEY (id, revision)
 );
+
+
+-- Optional manual bootstrap; the Worker also applies these migrations automatically.
+CREATE TABLE IF NOT EXISTS sms_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+INSERT OR IGNORE INTO sms_schema_migrations(version) VALUES (1), (2);

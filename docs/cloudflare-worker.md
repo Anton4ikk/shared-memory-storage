@@ -88,24 +88,11 @@ bucket_name = "sms-storage"
 
 These bindings let the Worker access your storage internally. Never put passwords, Bearer tokens or encryption keys in `wrangler.toml`.
 
-## 5. Initialize D1
+## 5. D1 initializes automatically
 
-Use the database name you created:
+You can skip manual schema initialization. After the Worker is deployed and its tokens are set, the first authenticated, valid storage call initializes or upgrades the existing D1 schema automatically. The entry table, full-text index and revision history are created additively without rewriting stored entries. A successful `stats` call in step 7 confirms readiness.
 
-```bash
-npx wrangler d1 execute sms-db --remote --file=./schema.sql
-```
-
-The `--remote` flag is important: otherwise you may initialize a local development database instead of the cloud instance. The schema creates the entry table and its searchable FTS5 index. If the command reports a missing database, first double-check your account, name and ID.
-
-Optional check:
-
-```bash
-npx wrangler d1 execute sms-db --remote \
-  --command="SELECT name FROM sqlite_master WHERE name IN ('items', 'items_search');"
-```
-
-Expect both table names. The supplied initial schema is intended for a fresh database; later versions may need separate migrations. See [updates](cloudflare-updates.md).
+For optional manual initialization of a fresh database, see [automatic database migrations](cloudflare-updates.md#4-automatic-database-migrations).
 
 ## 6. Deploy and configure private access
 
@@ -144,7 +131,7 @@ A browser tab visiting this address with GET will return 405: this is an MCP POS
 
 ## 7. Check that the endpoint works
 
-In the same terminal, use your real full MCP URL (including /mcp) and enter a token when prompted. These checks are read-only and do not write dummy entries to your memory. Do not run them with shell tracing enabled.
+In the same terminal, use your real full MCP URL (including /mcp) and enter a token when prompted. These checks do not write dummy entries to your memory. The first valid storage call may apply an additive schema migration. Do not run them with shell tracing enabled.
 
 ```bash
 SMS_URL="https://sms-mcp.my-subdomain.workers.dev/mcp"
@@ -173,7 +160,7 @@ curl -sS -X POST "$SMS_URL" \
 unset SMS_TOKEN
 ```
 
-The response to the second request should include tools such as `put`, `search`, `get`, `list` and `stats`. A successful third request contains current item counts and storage limits. Because tool errors can appear in JSON with HTTP 200, inspect the JSON for any errors as well as the HTTP status.
+The response to the second request should include tools such as `put`, `search`, `get`, `list`, `stats`, `edit` and `history`. A successful third request contains current item counts and storage limits. Because tool errors can appear in JSON with HTTP 200, inspect the JSON for any errors as well as the HTTP status.
 
 For a real handoff test, see [connect agents](connect-agents.md). Run that test in a disposable deployment or use a harmless note you intentionally want to keep: current entries are not automatically deleted.
 
