@@ -92,7 +92,7 @@ export const TOOLS = [
   {
     name: "get",
     description:
-      "Return the unchanged original as base64 with its name and media type.",
+      "Return the current original or a specified historical revision as base64 with its name and media type.",
     inputSchema: {
       type: "object",
       properties: {
@@ -101,6 +101,7 @@ export const TOOLS = [
           pattern: "^[a-f0-9]{32}$",
           description: "32-character lowercase hex entry ID.",
         },
+        revision: { type: "integer", minimum: 1, description: "Optional historical revision; omit for current." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -152,6 +153,37 @@ export const TOOLS = [
     },
   },
 ];
+
+const revisionSchema = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+TOOLS.push({
+  name: "edit",
+  description: "Replace one entry with a non-empty original and retain every previous revision. Read current revision first; stale edits are rejected.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      ...TOOLS[0].inputSchema.properties,
+      id: { type: "string", pattern: "^[a-f0-9]{32}$" },
+      expected_revision: revisionSchema,
+    },
+    required: ["id", "expected_revision", "name"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+}, {
+  name: "history",
+  description: "List this entry's current and previous revision metadata, newest first. Retrieve a version with get(id, revision).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", pattern: "^[a-f0-9]{32}$" },
+      limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+      before_revision: revisionSchema,
+    },
+    required: ["id"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+});
 
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -262,16 +294,37 @@ export class SharedMemoryProxy {
         return this.list(args);
       case "stats":
         return this.stats(args);
+      case "edit":
+        return this.edit(args);
+      case "history":
+        return this.history(args);
       default:
         throw new Error(`Unknown tool: ${String(name)}`);
     }
   }
 
   async put(args) {
-    if (this.mode !== "e2e") {
-      return this.remote.callTool("put", args);
-    }
+    if (this.mode !== "e2e") return this.remote.callTool("put", args);
+    return this.writeEncrypted("put", args);
+  }
 
+  async edit(args) {
+    if (this.mode !== "e2e") return this.remote.callTool("edit", args);
+    if (typeof args.id !== "string" || !HEX_ID_PATTERN.test(args.id) ||
+        !Number.isSafeInteger(args.expected_revision) || args.expected_revision < 1) {
+      throw new Error("Provide an entry ID and positive expected_revision.");
+    }
+    const current = await this.remote.callTool("get", { id: args.id });
+    if (current.revision !== args.expected_revision) throw new Error("Revision conflict. Read current entry and retry.");
+    if (current.media_type !== E2E_MEDIA_TYPE) {
+      throw new Error("Cannot change a plaintext entry's encryption mode; use a plaintext client for that entry.");
+    }
+    // Prove the existing envelope decrypts with this key before sending a replacement.
+    decryptEnvelope(Buffer.from(current.data_base64, "base64"), this.keys.encKey);
+    return this.writeEncrypted("edit", args);
+  }
+
+  async writeEncrypted(tool, args) {
     const name = args.name;
     if (
       typeof name !== "string" ||
@@ -305,6 +358,10 @@ export class SharedMemoryProxy {
       defaultMediaType = "application/octet-stream";
     }
 
+    if (tool === "edit" && (rawData.byteLength === 0 || (hasText && args.text.trim().length === 0))) {
+      throw new Error("An edit must contain a non-empty original.");
+    }
+
     let realMediaType = defaultMediaType;
     if (args.media_type !== undefined && args.media_type !== null) {
       if (
@@ -316,6 +373,10 @@ export class SharedMemoryProxy {
         throw new Error("media_type must be printable ASCII.");
       }
       realMediaType = args.media_type;
+    }
+
+    if (tool === "edit" && isTextMediaType(realMediaType) && rawData.toString("utf8").trim().length === 0) {
+      throw new Error("An edit must contain a non-empty original.");
     }
 
     let indexSource = "";
@@ -334,7 +395,8 @@ export class SharedMemoryProxy {
       this.keys.encKey,
     );
 
-    const remoteResult = await this.remote.callTool("put", {
+    const remoteResult = await this.remote.callTool(tool, {
+      ...(tool === "edit" ? { id: args.id, expected_revision: args.expected_revision } : {}),
       name: makeNeutralName(),
       media_type: E2E_MEDIA_TYPE,
       data_base64: envelope.toString("base64"),
@@ -351,6 +413,7 @@ export class SharedMemoryProxy {
     if (remoteResult.storage !== undefined) {
       out.storage = remoteResult.storage;
     }
+    if (remoteResult.revision !== undefined) out.revision = remoteResult.revision;
     if (remoteResult.warning !== undefined) {
       out.warning = remoteResult.warning;
     }
@@ -379,7 +442,7 @@ export class SharedMemoryProxy {
       if (!item || typeof item.id !== "string" || !HEX_ID_PATTERN.test(item.id)) {
         continue;
       }
-      const fetched = await this.remote.callTool("get", { id: item.id });
+      const fetched = await this.remote.callTool("get", { id: item.id, ...(item.revision !== undefined ? { revision: item.revision } : {}) });
       const rawBytes = Buffer.from(fetched.data_base64 || "", "base64");
       const decrypted = decryptEnvelope(rawBytes, this.keys.encKey);
 
@@ -401,6 +464,8 @@ export class SharedMemoryProxy {
       } else if (fetched.storage !== undefined) {
         outItem.storage = fetched.storage;
       }
+      if (fetched.revision !== undefined) outItem.revision = fetched.revision;
+      if (fetched.version_at !== undefined) outItem.version_at = fetched.version_at;
       items.push(outItem);
     }
 
@@ -417,7 +482,10 @@ export class SharedMemoryProxy {
       throw new Error("id must be a 32-character lowercase hex string.");
     }
 
-    const remoteResult = await this.remote.callTool("get", { id });
+    if (args.revision !== undefined && (!Number.isSafeInteger(args.revision) || args.revision < 1)) {
+      throw new Error("revision must be a positive safe integer.");
+    }
+    const remoteResult = await this.remote.callTool("get", { id, ...(args.revision !== undefined ? { revision: args.revision } : {}) });
     const rawBytes = Buffer.from(remoteResult.data_base64 || "", "base64");
 
     if (remoteResult.media_type === E2E_MEDIA_TYPE || isE2eEnvelope(rawBytes)) {
@@ -434,6 +502,8 @@ export class SharedMemoryProxy {
       if (remoteResult.storage !== undefined) {
         out.storage = remoteResult.storage;
       }
+      if (remoteResult.revision !== undefined) out.revision = remoteResult.revision;
+      if (remoteResult.version_at !== undefined) out.version_at = remoteResult.version_at;
       return out;
     }
 
@@ -492,6 +562,22 @@ export class SharedMemoryProxy {
     }
 
     return { items, next_cursor: remoteResult?.next_cursor ?? null };
+  }
+
+  async history(args) {
+    const result = await this.remote.callTool("history", args);
+    if (this.mode !== "e2e") return result;
+    const revisions = [];
+    for (const item of result.revisions) {
+      if (item.media_type !== E2E_MEDIA_TYPE) {
+        revisions.push(item);
+        continue;
+      }
+      const fetched = await this.get({ id: item.id, revision: item.revision });
+      if (!fetched.encrypted) throw new Error("Expected an encrypted historical revision.");
+      revisions.push({ ...item, name: fetched.name, media_type: fetched.media_type, bytes: fetched.bytes, encrypted: true });
+    }
+    return { revisions, next_before_revision: result.next_before_revision };
   }
 
   async stats() {

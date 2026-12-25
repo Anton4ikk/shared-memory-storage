@@ -4,7 +4,7 @@ The `client/` package is a zero-dependency Node.js (Node 20+) stdio MCP proxy fo
 
 It supports two modes on the same backend:
 
-* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, `list`, and `stats`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
+* **Plaintext mode** (`SMS_E2E_KEY` not set): transparent stdio-to-HTTP proxy for `put`, `search`, `get`, `edit`, `history`, `list`, and `stats`. Fully compatible with cloud MCP agents that connect directly to `/mcp`.
 * **Fail-closed E2E encrypted mode** (`SMS_E2E_KEY` set): encrypts entry names, media types, and payloads locally with AES-256-GCM before anything leaves your machine, and uses an HMAC-SHA256 Blind Index so keyword search keeps working without sending plaintext words over the network.
 
 ---
@@ -52,9 +52,9 @@ Multiple agents can share one Shared Memory deployment at the same time:
 
 | Agent type | Sees plaintext entries | Sees E2E entries (same key) |
 | --- | --- | --- |
-| Cloud MCP agent (direct HTTPS to `/mcp`) | Put, search, get | Cannot search or decrypt |
-| Local stdio without `SMS_E2E_KEY` | Put, search, get | Cannot search or decrypt |
-| Local stdio with `SMS_E2E_KEY` | Can read via `get(id)`; never searches or writes plaintext | Full encrypted put, blind-index search, and decrypted get |
+| Cloud MCP agent (direct HTTPS to `/mcp`) | Put, search, get, edit, history | Cannot search or decrypt; can see opaque revision metadata |
+| Local stdio without `SMS_E2E_KEY` | Put, search, get, edit, history | Cannot search or decrypt; can see opaque revision metadata |
+| Local stdio with `SMS_E2E_KEY` | Can read via `get(id)`; never searches or writes plaintext | Full encrypted put/edit, blind-index search, decrypted get/history |
 
 To share encrypted memory across multiple trusted machines or local agents, give each of them the same `SMS_E2E_KEY`.
 
@@ -136,3 +136,12 @@ Point your MCP client (Cursor, Claude Desktop, Claude Code, or any stdio MCP hos
 cd shared-memory-storage/client
 npm test
 ```
+
+
+### Editing encrypted entries
+
+The keyed local client fetches the current revision, checks that the original decrypts with its key, then encrypts the replacement name, media type, bytes and blind index before sending an `edit`. The ID is unchanged; every prior ciphertext remains available with `get({id, revision})`. The Worker and SQLite server reject encryption-mode changes. A plaintext edit cannot turn an encrypted record into a plaintext record. A writer with the token can still submit syntactically valid but unauthenticated ciphertext; the server cannot verify it without the encryption key. The keyed client rejects wrong-key or corrupted envelopes. The old ciphertext remains recoverable from history with the correct key.
+
+Use the plaintext client for edits to plaintext entries; the keyed client will refuse that edit instead of changing its encryption mode or sending cleartext. `history` fetches each encrypted revision on its page to decrypt its displayed name and type locally. This uses additional requests but no plaintext leaves the client. Never disclose your key to agents or tools.
+
+See [Editing with durable history](edit-history.md) for deployment and recovery steps.
