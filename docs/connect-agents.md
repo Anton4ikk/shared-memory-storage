@@ -1,0 +1,65 @@
+# Connect your AI agents
+
+[Home](../README.md) · [Cloudflare deployment](cloudflare-worker.md) · [Local stdio encryption](local-stdio-e2e.md)
+
+Shared Memory is model-independent. Your GPT, Claude, Grok and Gemini agents can share it through a compatible MCP client instead of importing one provider's conversation history into another's.
+
+## What you need
+
+- A running SMS endpoint, for example `https://sms-mcp.my-subdomain.workers.dev/mcp`.
+- A Bearer token that grants read or write access, issued by **your own** SMS instance.
+- A client with **stateless Streamable HTTP MCP** support that can send a fixed `Authorization: Bearer <token>` header, or a local client with stdio MCP support that can run our adapter.
+
+The Worker uses JSON responses to POST requests rather than a persistent SSE-only stream. Clients must be able to work with that transport. The model's brand alone does not determine compatibility.
+
+| Agent or host | Where to configure |
+| --- | --- |
+| GPT via Codex CLI / IDE | [Codex MCP configuration](https://developers.openai.com/codex/config-reference/); configure a remote server and `bearer_token_env_var`. |
+| Claude via Claude Code | [Claude Code MCP](https://code.claude.com/docs/en/mcp); HTTP server with a Bearer header, or local stdio. |
+| Grok via Grok Build / a custom agent | [Grok Build MCP docs](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/07-mcp-servers.md); support for HTTP headers, or [remote MCP in the Grok API](https://docs.grok.com/developers/tools/remote-mcp) with its authorization setting. |
+| Gemini via Gemini CLI | [Gemini CLI MCP docs](https://geminicli.com/docs/tools/mcp-server/); use a Streamable HTTP URL and headers, or the local stdio adapter. |
+| Other MCP hosts | Their own HTTP/stdio configuration; the server protocol is not tied to a specific provider. |
+
+These are integration routes documented by the client providers, not certification of every version/plan of their products. Consumer ChatGPT, Claude, Grok or Gemini experiences may offer different authentication options, restrict remote MCP servers, or require OAuth, a specific plan, or administrator approval. Check the actual client. SMS does not yet implement OAuth. If a cloud client requires OAuth or cannot send a fixed token, direct connection to SMS is unsupported in that client; **do not remove SMS authentication**. A local host that supports stdio can instead use the [local SMS adapter](local-stdio-e2e.md).
+
+## Generic connection
+
+| Field | Set to |
+| --- | --- |
+| Name | Shared Memory |
+| Transport | Streamable HTTP (sometimes labelled HTTP) |
+| URL | The deployed endpoint including `/mcp` |
+| Authorization | Fixed Bearer token via the client's secret settings |
+
+Some clients ask for the raw token and add the `Bearer` prefix themselves. Others ask for custom headers; then enter `Authorization` as the header name and `Bearer <token>` as its value. Do not put the token in the URL or in a chat prompt. Use the read-only token when an agent does not need to save information.
+
+For example, Codex's local configuration supports this entry in its `config.toml`:
+
+```toml
+[mcp_servers.shared_memory]
+url = "https://sms-mcp.my-subdomain.workers.dev/mcp"
+bearer_token_env_var = "SMS_TOKEN"
+```
+
+Set `SMS_TOKEN` through your local secret storage/environment before starting the client. The configuration contains the environment variable **name**, not the token itself. See your client's documentation for how to load secrets securely. For other local stdio hosts, follow the [adapter setup](local-stdio-e2e.md).
+
+## Try a real handoff
+
+When you are ready to persist a harmless test note:
+
+1. Configure your first agent with the write token. Ask: "Use Shared Memory's put tool to save a note named sms-demo.md with the text: 'Checkout regression test passed. Next step is the mobile smoke test.' Return the saved ID." Do not include any credentials or real personal/work data in this test.
+2. Start a different client or a new chat session, with the read token. Ask: "Search Shared Memory for checkout regression, retrieve the matching note, and tell me the next step."
+3. It should get the same note using its ID and respond that the next step is the mobile smoke test.
+4. If you have enabled the read-only token, ensure an attempted write is denied (use a disposable store if testing denial with an unfamiliar client/credential).
+
+The [tool reference](tools.md) shows the direct calls. Sending a message in an agent's chat does not automatically copy it to SMS; the agent must call the tools. Entries are currently saved without automatic expiry, so use a demo workspace for disposable tests.
+
+## Deciding what to share
+
+A good handoff contains the goal, current result, remaining work, relevant artifact names and test outcome. Use keyword-rich names so other agents can find it. Ask your agent to consult SMS first when picking up a task, and to write a useful handoff after significant progress.
+
+The server has one workspace; either authorized role can access every entry. Do not store sensitive material that you do not want those agents to read. Remote/model services receiving your tool results process them under their own privacy policies. SMS itself has no model-provider API key, external embeddings, or project-operated backend to manage your data.
+
+Use the [local encrypted mode](local-stdio-e2e.md) for a separate private lane between trusted local agents using the same key. Original contents are encrypted before reaching cloud storage, but the client and model receiving plaintext can still see them. Direct cloud clients cannot decrypt the encrypted entries. The bearer token, request timing and sizes may still be exposed to a TLS-inspecting proxy. Read the threat model before storing sensitive information.
+
+[Back to deployment](cloudflare-worker.md) · [Security and backups](configuration.md)
