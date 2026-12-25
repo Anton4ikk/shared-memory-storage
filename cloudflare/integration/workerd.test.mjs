@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,10 +19,14 @@ const UPDATED = Buffer.from("new file version".repeat(5000));
 
 function start(persist) {
   const modulesRoot = fileURLToPath(new URL("../src/", import.meta.url));
+  // Keep the entry point first and include new source modules as the Worker grows.
+  const entry = join(modulesRoot, "worker.js");
+  const dependencies = readdirSync(modulesRoot, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && /\.m?js$/.test(file.name))
+    .map((file) => join(file.parentPath, file.name))
+    .filter((file) => file !== entry).sort();
   return new Miniflare(convertV4MiniflareOptions({
-    modules: ["worker.js", "migrations.js"].map((file) => ({
-      type: "ESModule", path: join(modulesRoot, file),
-    })),
+    modules: [entry, ...dependencies].map((path) => ({ type: "ESModule", path })),
     modulesRoot,
     compatibilityDate: "2026-12-01",
     d1Databases: { DB: "00000000-0000-4000-8000-000000000001" },
