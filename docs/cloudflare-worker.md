@@ -1,123 +1,233 @@
-# Cloudflare Worker + D1 + R2
+# Deploy your own Shared Memory on Cloudflare
 
-Run Shared Memory Storage completely on Cloudflare with no VPS, Docker, or long-running Python process.
+[Home](../README.md) · [Free-tier costs](cloudflare-costs.md) · [Connect agents](connect-agents.md) · [Automatic updates](cloudflare-updates.md)
+
+**One Cloudflare account, three resources, one HTTPS MCP URL.** You do not need a rented server, Docker, an external database, an extra domain or an embedding API.
 
 ```text
-Agent -> Cloudflare Worker (/mcp) -> D1 (metadata, FTS5 index, small notes <= 64 KiB)
-                                  -> R2 (files and payloads > 64 KiB)
+Agent -> Worker (/mcp) -> D1: metadata, FTS5 index, inline payloads <= 64 KiB
+                      -> R2: larger originals
 ```
 
-The Worker is pure ESM JavaScript with zero external dependencies (`cloudflare/src/worker.js`). It exposes the same stateless Streamable HTTP MCP protocol at `POST /mcp` with Bearer token authentication (`write` and optional `read` roles), plus a `stats` tool for checking storage usage against built-in safety caps.
+All resources belong to your Cloudflare account. The Worker (`cloudflare/src/worker.js`) is JavaScript without runtime package dependencies. It exposes a stateless JSON-RPC endpoint at `POST /mcp`, with Bearer authentication.
 
-## Prerequisites
+## Before you start
 
-- A Cloudflare account with Workers, D1, and R2 enabled.
-- Node.js 20+ (24+ includes `node:sqlite` for running the local unit tests).
-- Wrangler CLI (`npx wrangler`) logged in to your Cloudflare account, or equivalent Cloudflare API access.
+- A [Cloudflare account](https://dash.cloudflare.com/sign-up), verified email and access to its dashboard. Keep Workers on **Free** initially.
+- [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/download) 24 LTS, npm and OpenSSL. Node 24 also supports the built-in SQLite used by the local Worker tests.
+- A client with custom Streamable HTTP MCP support and Bearer authentication, or the [local stdio adapter](local-stdio-e2e.md).
 
-## 1. Create the D1 database and R2 bucket
+The service can cost $0/month at personal scale, but Cloudflare does not promise unlimited storage or traffic. R2 requires a billing profile and active usage-based subscription; use Standard, not Infrequent Access. Read [free-tier costs and safety limits](cloudflare-costs.md).
+
+If you already deploy SMS, skip resource creation and first read [safe updates](cloudflare-updates.md). Never point a new installation at someone else's existing database or bucket.
+
+## 1. Activate R2 and check the Workers plan
+
+1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) and select the account where your memory will live.
+2. Open **Workers & Pages**. Keep the Workers Free plan; SMS does not require the $5/month Workers Paid plan.
+3. Open **Storage & databases → R2 → Overview**. If prompted, complete R2's checkout and add a primary payment method to your billing profile. This enables R2's free Standard usage plus billable overages. Do not select Infrequent Access.
+4. Under **Workers & Pages** register a free `workers.dev` subdomain if Cloudflare prompts for one. You do not need to buy a domain.
+
+Official Cloudflare instructions: [R2 activation](https://developers.cloudflare.com/r2/get-started/) and [billing profile](https://developers.cloudflare.com/billing/get-started/create-billing-profile/).
+
+## 2. Download SMS and log in
+
+Open a terminal. The shell commands below use Bash syntax (on macOS, you can enter `bash` first). Fork the [repository](https://github.com/Anton4ikk/shared-memory-storage) into your own GitHub account **before** cloning if you plan to configure automatic updates later; substitute the URL of your fork.
 
 ```bash
-cd cloudflare
+git clone https://github.com/Anton4ikk/shared-memory-storage.git
+cd shared-memory-storage/cloudflare
+
+node --version
+npx wrangler --version
+npx wrangler login
+npx wrangler whoami
+```
+
+Wrangler is Cloudflare's CLI. When npm asks whether to install Wrangler for this command, confirm only if it is the official `wrangler` package. The login opens your browser; approve access to your Cloudflare account. Ensure `whoami` lists the correct account. If you have multiple accounts, explicitly select yours when asked; you can also set `account_id` in your local Wrangler configuration.
+
+## 3. Create D1 and R2 resources
+
+Still in the `cloudflare/` folder, run:
+
+```bash
 npx wrangler d1 create sms-db
 npx wrangler r2 bucket create sms-storage
 ```
 
-Copy the `database_id` printed by `wrangler d1 create` into `cloudflare/wrangler.toml`.
+Use new names if these already exist in your account. The R2 default is Standard; verify the storage class in the dashboard and leave public bucket access disabled. There is no need to issue an S3 key or make R2 public.
 
-## 2. Apply the database schema
+Wrangler prints a D1 database ID, for example `11111111-2222-3333-4444-555555555555` (an illustrative value only). Copy your real ID. Find it again under **Storage & databases → D1 → sms-db**, or use `npx wrangler d1 list`.
 
-Apply `cloudflare/schema.sql` to create the `items` table and the FTS5 virtual table `items_search`:
+## 4. Set the Worker name and bindings
+
+Open `cloudflare/wrangler.toml` in a text editor.
+
+- Leave `main` and `compatibility_date` as supplied by the release.
+- Choose a new Worker name, for example `sms-mcp`. If that name already exists in your account, use a unique name so you don't overwrite it.
+- Replace `REPLACE_WITH_D1_DATABASE_ID` with the actual ID from step 3.
+- If you changed the resource names, update `database_name` and `bucket_name` too.
+- Keep the binding names `DB` and `BUCKET` exactly as written.
+
+The relevant configuration should look like this:
+
+```toml
+name = "sms-mcp"
+main = "src/worker.js"
+# Keep the release's compatibility_date line here.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sms-db"
+database_id = "YOUR_ACTUAL_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "sms-storage"
+```
+
+These bindings let the Worker access your storage internally. Never put passwords, Bearer tokens or encryption keys in `wrangler.toml`.
+
+## 5. Initialize D1
+
+Use the database name you created:
 
 ```bash
 npx wrangler d1 execute sms-db --remote --file=./schema.sql
 ```
 
-## 3. Configure secrets
+The `--remote` flag is important: otherwise you may initialize a local development database instead of the cloud instance. The schema creates the entry table and its searchable FTS5 index. If the command reports a missing database, first double-check your account, name and ID.
 
-Generate two distinct 32-byte random tokens (at least 32 bearer-safe characters each; `SMS_READ_TOKEN` is optional, and must differ from `SMS_WRITE_TOKEN`):
-
-```bash
-openssl rand -hex 32
-openssl rand -hex 32
-```
-
-Upload them as Worker secrets:
+Optional check:
 
 ```bash
-npx wrangler secret put SMS_WRITE_TOKEN
-npx wrangler secret put SMS_READ_TOKEN
+npx wrangler d1 execute sms-db --remote \
+  --command="SELECT name FROM sqlite_master WHERE name IN ('items', 'items_search');"
 ```
 
-## 4. Deploy the Worker
+Expect both table names. The supplied initial schema is intended for a fresh database; later versions may need separate migrations. See [updates](cloudflare-updates.md).
+
+## 6. Deploy and configure private access
+
+Deploy with Wrangler:
 
 ```bash
 npx wrangler deploy
 ```
 
-Your MCP endpoint will be live at `https://<worker-name>.<your-subdomain>.workers.dev/mcp` (or on a custom route/domain if you configure one in `wrangler.toml`).
+This creates the Worker and prints its URL, e.g. `https://sms-mcp.my-subdomain.workers.dev`. Before the secrets are set, a fresh Worker fails closed: authenticated operations cannot succeed.
 
-## Bindings and environment variables
+Generate a random write token and save it in your password manager. Optionally generate a second, distinct token for read-only access. Each invocation produces a new 64-character hex token:
 
-Required bindings in `wrangler.toml`:
+```bash
+openssl rand -hex 32
+openssl rand -hex 32
+```
+
+Now add your tokens as Worker secrets. Paste the corresponding token when Wrangler prompts; do not put it in source control.
+
+```bash
+npx wrangler secret put SMS_WRITE_TOKEN
+# Optional: add the separately generated read token.
+npx wrangler secret put SMS_READ_TOKEN
+```
+
+Alternatively use **Workers & Pages → your Worker → Settings → Variables and Secrets**, choose secret rather than plaintext variable, and deploy the updated secret configuration. See [Cloudflare's guide to Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+
+The required endpoint is the URL printed by Wrangler **plus /mcp**, for example:
+
+```text
+https://sms-mcp.my-subdomain.workers.dev/mcp
+```
+
+A browser tab visiting this address with GET will return 405: this is an MCP POST endpoint, not a website or a public file browser.
+
+## 7. Check that the endpoint works
+
+In the same terminal, use your real full MCP URL (including /mcp) and enter a token when prompted. These checks are read-only and do not write dummy entries to your memory. Do not run them with shell tracing enabled.
+
+```bash
+SMS_URL="https://sms-mcp.my-subdomain.workers.dev/mcp"
+
+# Without a token, expect HTTP 401.
+curl -i -X POST "$SMS_URL" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+# Read token preferred, write token also works for these checks.
+read -r -s -p "SMS token: " SMS_TOKEN
+printf '\n'
+
+# List tools.
+curl -sS -X POST "$SMS_URL" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $SMS_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# Confirm D1 and examine current storage usage.
+curl -sS -X POST "$SMS_URL" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $SMS_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stats","arguments":{}}}'
+
+unset SMS_TOKEN
+```
+
+The response to the second request should include tools such as `put`, `search`, `get`, `list` and `stats`. A successful third request contains current item counts and storage limits. Because tool errors can appear in JSON with HTTP 200, inspect the JSON for any errors as well as the HTTP status.
+
+For a real handoff test, see [connect agents](connect-agents.md). Run that test in a disposable deployment or use a harmless note you intentionally want to keep: current entries are not automatically deleted.
+
+## 8. Connect agents and check your usage
+
+- In your compatible client, configure Streamable HTTP, the full `/mcp` URL and `Authorization: Bearer <your token>`.
+- Give a write token only to an agent that should save information. A read-only token is sufficient for retrieval.
+- See [client-specific options and caveats](connect-agents.md); keep tokens in the client's own secrets configuration, not the conversation.
+- Check **Workers & Pages → your Worker → Metrics**, **D1 → your database → Metrics** and **R2 → Overview** regularly, and configure available usage and billing notifications. See [costs and quotas](cloudflare-costs.md).
+
+You are done. No repository connection is required to run the service. If you want automatic code deployment when your own GitHub main branch changes, follow [automatic updates](cloudflare-updates.md).
+
+## Configuration reference
 
 | Binding | Type | Purpose |
 | --- | --- | --- |
-| `DB` | D1 Database | Stores item metadata, FTS5 search index, and inline payloads up to 64 KiB. |
-| `BUCKET` | R2 Bucket | Stores payloads larger than 64 KiB under `items/<id>`. |
+| `DB` | D1 Database | Metadata, FTS5 search, inline payloads up to 64 KiB by default. |
+| `BUCKET` | R2 Bucket | Larger originals; use Standard storage and private bucket access. |
 
-Required and optional secrets / vars:
+| Secret / variable | Default | Description |
+| --- | --- | --- |
+| `SMS_WRITE_TOKEN` | required | 32–256 Bearer-safe characters; read and write access. Worker fails closed if missing. |
+| `SMS_READ_TOKEN` | optional | Distinct read-only Bearer token. |
+| `SMS_ALLOWED_ORIGINS` | empty | Exact comma-separated allowed Origin header values. Non-browser clients typically omit Origin. This is an allowlist, not a general browser CORS implementation. |
+| `SMS_MAX_BYTES` | 1048576 (1 MiB) | Maximum decoded bytes per item. |
+| `SMS_INLINE_MAX_BYTES` | 65536 (64 KiB) | Payloads at or below this size stay in D1; larger ones go to R2. |
+| `SMS_D1_WARN_BYTES` | 367001600 (350 MiB) | Warn about tracked D1 payloads. |
+| `SMS_D1_MAX_BYTES` | 471859200 (450 MiB) | Refuse new writes estimated to exceed this D1 payload cap. |
+| `SMS_R2_WARN_BYTES` | 1610612736 (1.5 GiB) | Warn about tracked R2 payloads. |
+| `SMS_R2_MAX_BYTES` | 2147483648 (2 GiB) | Refuse new writes estimated to exceed this R2 payload cap. |
 
-| Name | Required | Default | Description |
-| --- | --- | --- | --- |
-| `SMS_WRITE_TOKEN` | Yes | none | Bearer token with read and write access (32 to 256 chars). Worker fails closed (HTTP 500) if missing. |
-| `SMS_READ_TOKEN` | No | none | Optional read-only Bearer token. Must differ from `SMS_WRITE_TOKEN`. |
-| `SMS_ALLOWED_ORIGINS` | No | empty | Comma-separated allowed `Origin` header values for browser clients. Non-browser clients omit `Origin`. |
-| `SMS_MAX_BYTES` | No | `1048576` (1 MiB) | Maximum decoded payload size per item. |
-| `SMS_INLINE_MAX_BYTES` | No | `65536` (64 KiB) | Payloads at or below this size stay inline in D1; larger payloads go to R2. |
-| `SMS_D1_WARN_BYTES` | No | `367001600` (350 MiB) | Soft warning threshold for total D1 payload bytes; `put` adds a `warning` field. |
-| `SMS_D1_MAX_BYTES` | No | `471859200` (450 MiB) | Hard safety cap for total D1 payload bytes (leaves headroom under the 500 MB Free D1 limit). |
-| `SMS_R2_WARN_BYTES` | No | `1610612736` (1.5 GiB) | Soft warning threshold for total R2 payload bytes; `put` adds a `warning` field. |
-| `SMS_R2_MAX_BYTES` | No | `2147483648` (2.0 GiB) | Hard safety cap for total R2 payload bytes (adjust to match your account's R2 budget). |
+Defaults are built into the Worker. Only non-secret overrides belong in the `[vars]` section of `wrangler.toml`. See [Cloudflare billing limits and why the caps are not spending guarantees](cloudflare-costs.md).
 
-## Built-in free-tier safety caps and `stats`
+## Troubleshooting
 
-Every `put` checks current tracked payload totals in D1 before writing:
+| Symptom | First check |
+| --- | --- |
+| 401 | Wrong/missing Bearer token. |
+| 403 Origin not allowed | The client supplies an Origin header that is not allowlisted. Add only its exact trusted origin if needed. |
+| 500 Server auth not configured | Missing or invalid write/read secret; both must be valid and distinct. |
+| 404 or 405 | Use the exact `/mcp` endpoint via POST, not a browser GET or an SSE-only client. |
+| D1 table not found | Step 5 may have initialized local D1. Check account, binding ID and `--remote`. |
+| R2 not found | Check R2 activation, bucket name and `BUCKET` binding. |
+| Tool not visible in client | Refresh/reconnect its MCP connection and check the supported transport and authentication. |
+| Resource/quota error | Inspect Cloudflare's metrics and SMS `stats`; see [costs](cloudflare-costs.md). Do not increase caps blindly. |
 
-- Once usage crosses the warn threshold, `put` still succeeds and includes a `warning` string in its response.
-- If a write would exceed the max cap, `put` refuses the write with an error before touching R2 or D1.
-- Call the read-only `stats` tool at any time to inspect `total_items`, `d1_items`, `r2_items`, `d1_payload_bytes`, `r2_payload_bytes`, and the active `limits`.
+## Development tests
 
-You can also enable Cloudflare account billing/usage notifications in the Cloudflare dashboard for email alerts.
-
-## Local tests
-
-Run the unit test suite (requires Node.js 24+ with built-in `node:sqlite`):
+The cloud Worker tests use in-process SQLite and require Node.js 24+; no live Cloudflare data is needed.
 
 ```bash
+# From the repository root:
 cd cloudflare
 npm test
 ```
 
-## Verify the live endpoint
-
-Replace `<URL>` and `<WRITE_TOKEN>` with your deployed Worker URL and token:
-
-```bash
-# 1. Confirm unauthenticated requests return 401
-curl -i -X POST "<URL>/mcp" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
-
-# 2. List tools (expect put, search, get, list, stats)
-curl -sS -X POST "<URL>/mcp" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <WRITE_TOKEN>" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-
-# 3. Check storage stats
-curl -sS -X POST "<URL>/mcp" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <WRITE_TOKEN>" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stats","arguments":{}}}'
-```
+[Back to installation options](../INSTALL.md)
