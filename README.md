@@ -1,126 +1,131 @@
 # Shared Memory MCP
 
-[![Transport: Streamable HTTP + Local stdio](https://img.shields.io/badge/transport-HTTP%20%2B%20stdio%20E2E-blue.svg)](docs/local-stdio-e2e.md)
-[![Tools: 4](https://img.shields.io/badge/tools-4-informational.svg)](docs/tools.md)
+[![Hosting: $0 within free limits](https://img.shields.io/badge/hosting-%240%20within%20free%20limits-brightgreen.svg)](docs/cloudflare-costs.md)
+[![Transport: HTTP + stdio](https://img.shields.io/badge/transport-HTTP%20%2B%20stdio-blue.svg)](docs/connect-agents.md)
+[![MCP tools](https://img.shields.io/badge/MCP-tools-informational.svg)](docs/tools.md)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-limits)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-**One agent saves it. Another picks up where it left off.**
+**One memory for your AI agents. Yours to keep. $0/month to host within Cloudflare's free allowances.**
 
-Shared Memory MCP is a self-hosted notebook and file store for AI agents. Give all your MCP clients one endpoint where they can save handoff notes, search past decisions, and get the original files back. The memory lives on your own infrastructure, not inside any one chat or model.
+Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give their MCP-compatible clients a shared memory where one saves a decision, another retrieves the original file, and the next continues the work. No shared chat, single model provider, or extra memory subscription required.
 
----
+[**Deploy on Cloudflare →**](docs/cloudflare-worker.md) · [Connect your agents](docs/connect-agents.md) · [Compare hosting options](INSTALL.md)
 
-## Why Shared Memory MCP
+## Why Shared Memory MCP?
 
-* **Hand off work without re-explaining it.** Save decisions, test results, and next steps once. The next agent finds them by keyword.
-* **Get the actual file back.** Search returns a short preview, and `get` returns the original bytes, unchanged.
-* **Keep control of your data.** Run it serverless on Cloudflare (Worker, D1, and R2) or as a small Python and SQLite server on your own machine.
-* **One shared endpoint for every client.** Any MCP client with Streamable HTTP and Bearer auth can connect. No local sidecars, no database credentials per client.
-* **Separate read and write access.** Hand out a read-only token to agents that only need to look things up.
-* **Optional fail-closed E2E encryption.** Run the zero-dependency local stdio client with `SMS_E2E_KEY` to encrypt names, payloads, and search queries (AES-256-GCM + HMAC blind index) before traffic hits corporate TLS inspection or cloud storage.
+- **Free personal cloud memory.** Run it on Cloudflare Workers Free with D1 and R2 Standard free usage. No VPS, Docker host, paid database, or custom domain required. Check [allowances and billing](docs/cloudflare-costs.md): R2 activation needs a billing profile and overages can cost money.
+- **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
+- **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
+- **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. [Here's how to stay up to date](docs/cloudflare-updates.md).
+- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Get the original bytes back, unchanged.
+- **Optional local encryption and read-only access.** Independent read/write credentials; the local stdio client offers end-to-end encryption for entries shared between trusted local agents using the same key.
 
----
+Model subscriptions and API usage are separate. Not every consumer chatbot accepts arbitrary MCP servers or fixed Bearer tokens. See [client requirements](docs/connect-agents.md) before configuring an agent.
+
+## One endpoint, many agents
+
+```text
+    GPT / Codex      Claude        Grok         Gemini
+          \              |          |             /
+                Your HTTPS MCP endpoint
+                        |
+                  Cloudflare Worker
+                  /               \
+            D1 database         R2 bucket
+          notes + search       original files
+               (your Cloudflare account)
+```
+
+D1 holds metadata, keyword search and payloads up to 64 KiB by default. Larger originals use R2, with a default 1 MiB per-entry limit. No file is sent to a separate SMS backend.
+
+Hosting in your Cloudflare account means that you own and control the resources, not that only you can ever see the data. Cloudflare processes plaintext entries, and any authorized agent/model may read and process the contents it retrieves. If you need the storage provider not to see original contents, use the [local encrypted mode](docs/local-stdio-e2e.md); direct cloud agents cannot decrypt those entries.
 
 ## How it works
 
-One agent calls `put` to save a note about a checkout regression. Later, another agent calls `search` for "checkout regression", then `get` with the matching ID to recover the full handoff. The two agents never need to share a chat session.
+1. Ask Claude to save a handoff: "Checkout regression only affects guest users after a retry."
+2. In a separate Codex session, ask it to find the handoff about "checkout regression."
+3. The second agent searches SMS, reads the saved original, and continues. Your next agent can do the same, even days later.
 
 | Tool | What it does |
 | --- | --- |
-| `put` | Save a note or file and get back a stable ID. |
-| `search` | Find matching entries and see short excerpts. |
+| `put` | Save a note or original file, get a stable ID. |
+| `search` | Find matching entries by keyword, with short excerpts. |
 | `get` | Retrieve the unmodified original. |
-| `list` | Cloudflare Worker only: browse saved entries newest first, without their contents. |
-| `stats` | Cloudflare Worker only: stored item counts, D1 and R2 usage, and safety caps. |
+| `list` | Cloudflare Worker: browse entries without downloading contents. |
+| `stats` | Cloudflare Worker: inspect payload totals and configured safety caps. |
 
-Full details and size limits are in the [tool reference](docs/tools.md).
+See the [tool reference](docs/tools.md) for all supported tools and limits.
 
----
+## Choose where your memory lives
 
-## Choose how to run it
+| Mode | Storage | Why choose it |
+| --- | --- | --- |
+| [**Cloudflare Workers (recommended)**](docs/cloudflare-worker.md) | D1 + R2 in your account | Your free-tier serverless HTTPS endpoint; no server maintenance. |
+| [Linux VPS](docs/linux-vps.md) | SQLite in a Docker volume | Everything on one machine you control. |
+| [Cloudflare Tunnel + VPS](docs/cloudflare.md) | SQLite on your VPS | Public HTTPS without an inbound firewall port. |
+| [Local](docs/local.md) | SQLite on disk | Try it privately on your computer. |
+| [Local stdio client (+ E2E)](docs/local-stdio-e2e.md) | Existing Worker or VPS | Local agent bridge and optional client-side encryption. |
 
-Every option exposes the same Streamable HTTP MCP endpoint at `/mcp` with Bearer authentication.
-
-| Mode | Runs on | Data lives in | Best for | Setup guide |
-| --- | --- | --- | --- | --- |
-| **Cloudflare Workers** | JavaScript Worker, zero dependencies | D1 (index and small notes) and R2 (larger files) | A serverless HTTPS endpoint with no server to maintain | [Cloudflare Worker guide](docs/cloudflare-worker.md) |
-| **Linux VPS (Python)** | `sms.py` in Docker behind Caddy | SQLite on a Docker volume | Full self-hosting on one machine you control | [Linux VPS guide](docs/linux-vps.md) |
-| **Cloudflare Tunnel + VPS** | `sms.py` on your VPS | SQLite on a Docker volume | A public HTTPS URL without opening inbound ports | [Cloudflare Tunnel guide](docs/cloudflare.md) |
-| **Local** | Docker or plain Python | SQLite on local disk | Trying it out on one machine | [Local guide](docs/local.md) |
-| **Local stdio client (+ E2E)** | Zero-dependency Node.js 20+ proxy | Your remote Worker or VPS (ciphertext only in E2E mode) | Corporate networks with TLS inspection or client-side E2E encryption | [Local stdio & E2E guide](docs/local-stdio-e2e.md) |
-
----
+All server options expose `/mcp` over Streamable HTTP with Bearer authentication. For public access use HTTPS. The local adapter is an optional client, not another storage service.
 
 ## Quick start
 
-### Cloudflare Workers
+### Cloudflare: start at $0/month
 
-```bash
-git clone https://github.com/Anton4ikk/shared-memory-storage.git
-cd shared-memory-storage/cloudflare
-```
+1. Create your own Cloudflare account and enable R2 Standard storage.
+2. Create a D1 database, R2 bucket and Worker using the step-by-step guide.
+3. Store your access tokens as Worker secrets.
+4. Connect your agents to the resulting `https://<worker>.<subdomain>.workers.dev/mcp` endpoint.
 
-Then follow the [Cloudflare Worker guide](docs/cloudflare-worker.md) to create the D1 database and R2 bucket, set your tokens as Worker secrets, and deploy with Wrangler. Connect your client to `https://<your-worker>.workers.dev/mcp` with the header `Authorization: Bearer <token>`.
+[**Full deployment guide →**](docs/cloudflare-worker.md) · [Free-tier limits →](docs/cloudflare-costs.md) · [Automatic updates →](docs/cloudflare-updates.md)
 
 ### Linux VPS or local
 
 ```bash
 git clone https://github.com/Anton4ikk/shared-memory-storage.git
 cd shared-memory-storage
-cp .env.example .env   # set SMS_WRITE_TOKEN (and optionally SMS_READ_TOKEN)
+cp .env.example .env
+# Set SMS_WRITE_TOKEN and optionally SMS_READ_TOKEN in .env.
 docker compose up -d
 ```
 
-The server listens on `http://127.0.0.1:8000/mcp`. For remote clients, put HTTPS in front of it as described in the [Linux VPS guide](docs/linux-vps.md).
-
-### Local stdio client with E2E encryption
-
-```bash
-cd shared-memory-storage/client
-npm run keygen   # generate a 256-bit SMS_E2E_KEY
-```
-
-Point your MCP client at `client/src/stdio.mjs` with `SMS_URL`, `SMS_TOKEN`, and `SMS_E2E_KEY`. See the [Local stdio & E2E guide](docs/local-stdio-e2e.md) for client configs and the threat model.
-
----
+The Python server listens on `http://127.0.0.1:8000/mcp`. For remote clients, follow the [Linux VPS HTTPS guide](docs/linux-vps.md). See [installation options](INSTALL.md) for other paths.
 
 ## Security
 
-* Every request needs `Authorization: Bearer <token>`. The write token can put, search, and get. The optional read token can only search and get.
-* Requests that send an `Origin` header are rejected unless the origin is explicitly allowed.
-* Stored content is treated as untrusted data, never as instructions.
+- Every request must authenticate with a Bearer token. The optional read-only token cannot write. Give it to agents that only need to retrieve memory.
+- A token grants access to the whole workspace; there are no per-item permissions.
+- Requests with an unapproved Origin header are rejected. Never remove authentication to make a client connect.
+- Keep secrets out of Git, prompts and logs. Treat stored content as untrusted data.
+- The [local encrypted adapter](docs/local-stdio-e2e.md) protects names, contents and keyword text before they reach remote storage, but not against a compromised local machine or an agent receiving plaintext.
 
-See [configuration, security, and backups](docs/configuration.md) before sharing access.
+See [configuration, security and backups](docs/configuration.md).
 
 ## Current limits
 
-This is an alpha: one shared workspace, append-only entries, keyword search, and originals up to 1 MiB. No semantic search, automatic PDF text extraction, or OAuth yet.
+This is alpha software, designed for personal and small shared workspaces. The original store is append-only, with stable IDs, keyword search and originals up to 1 MiB by default. No semantic search, automatic PDF text extraction, OAuth, or automatic import of chat histories. Agents must explicitly use the MCP tools to share relevant context.
 
----
+Cloudflare usage limits and application payload safeguards are different: see [costs and quotas](docs/cloudflare-costs.md) to understand both.
 
 ## Part of a self-hosted MCP suite
 
-* [GitHub Toolkit MCP](https://github.com/Anton4ikk/github-toolkit-mcp): Full GitHub workflows for your assistant, 78 tools, zero dependencies.
-* **Shared Memory MCP** (you are here): A shared notebook and file store, so agents can hand off work to each other.
-* [iCloud Mail MCP](https://github.com/Anton4ikk/icloud-mail-mcp): Read, search, and send iCloud Mail from your assistant with an app-specific password.
-
-All three run on your own infrastructure, speak the same MCP transports, and protect remote endpoints with Bearer tokens.
-
----
+- [GitHub Toolkit MCP](https://github.com/Anton4ikk/github-toolkit-mcp): GitHub workflows for your assistant.
+- **Shared Memory MCP** (you are here): One shared memory for agents.
+- [iCloud Mail MCP](https://github.com/Anton4ikk/icloud-mail-mcp): Read, search and send iCloud Mail from your assistant.
 
 ## Documentation
 
-* [Installation overview](INSTALL.md): All setup paths side by side
-* [Cloudflare Worker setup](docs/cloudflare-worker.md): Serverless deployment with Worker, D1, and R2
-* [Linux VPS setup](docs/linux-vps.md): Docker and Caddy on your own server
-* [Cloudflare Tunnel setup](docs/cloudflare.md): Public HTTPS for a VPS without open ports
-* [Local setup](docs/local.md): Docker or Python on one machine
-* [Local stdio client & E2E encryption](docs/local-stdio-e2e.md): Zero-dependency stdio proxy with fail-closed AES-256-GCM and HMAC blind index search
-* [Tool reference and limits](docs/tools.md)
-* [Configuration, security, and backups](docs/configuration.md)
+- [Installation overview](INSTALL.md)
+- [Deploy on Cloudflare Workers, D1 and R2](docs/cloudflare-worker.md)
+- [Cloudflare free-tier costs, limits and safeguards](docs/cloudflare-costs.md)
+- [Automatic Cloudflare deployments and safe updates](docs/cloudflare-updates.md)
+- [Connect your agents](docs/connect-agents.md)
+- [Linux VPS](docs/linux-vps.md) · [Cloudflare Tunnel](docs/cloudflare.md) · [Local](docs/local.md)
+- [Local stdio client and E2E encryption](docs/local-stdio-e2e.md)
+- [Tools and limits](docs/tools.md) · [Configuration, security and backups](docs/configuration.md)
 
-Found a bug or have an idea? Open an issue in the [issue tracker](https://github.com/Anton4ikk/shared-memory-storage/issues).
+Found a bug or have an idea? Open an [issue](https://github.com/Anton4ikk/shared-memory-storage/issues).
 
 ## License
 
