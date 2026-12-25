@@ -47,6 +47,8 @@ Hosting in your Cloudflare account means that you own and control the resources,
 2. In a separate Codex session, ask it to find the handoff about "checkout regression."
 3. The second agent searches SMS, reads the saved original, and continues. Your next agent can do the same, even days later.
 
+### Core tools
+
 | Tool | What it does |
 | --- | --- |
 | `put` | Save a note or original file, get a stable ID. |
@@ -104,7 +106,7 @@ See [configuration, security and backups](docs/configuration.md).
 
 ## Current limits
 
-This is alpha software, designed for personal and small shared workspaces. The original store is append-only, with stable IDs, keyword search and originals up to 1 MiB by default. No semantic search, automatic PDF text extraction, OAuth, or automatic import of chat histories. Agents must explicitly use the MCP tools to share relevant context.
+This is alpha software, designed for personal and small shared workspaces. Entries have stable IDs, keyword search and originals up to 1 MiB by default. Storage does not auto-expire; see the [tool reference](docs/tools.md) for available operations. No semantic search, automatic PDF text extraction, OAuth, or automatic import of chat histories. Agents must explicitly use the MCP tools to share relevant context.
 
 Cloudflare usage limits and application payload safeguards are different: see [costs and quotas](docs/cloudflare-costs.md) to understand both.
 

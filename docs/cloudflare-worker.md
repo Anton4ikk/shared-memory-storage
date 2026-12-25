@@ -6,7 +6,7 @@
 
 ```text
 Agent -> Worker (/mcp) -> D1: metadata, FTS5 index, inline payloads <= 64 KiB
-                      -> R2: larger originals, stored under items/<id>
+                      -> R2: larger originals
 ```
 
 All resources belong to your Cloudflare account. The Worker (`cloudflare/src/worker.js`) is JavaScript without runtime package dependencies. It exposes a stateless JSON-RPC endpoint at `POST /mcp`, with Bearer authentication.
