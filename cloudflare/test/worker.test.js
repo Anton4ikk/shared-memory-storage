@@ -767,7 +767,7 @@ test("fresh and legacy databases upgrade automatically; independent bindings and
   const [get, search] = await Promise.all([callTool(a, "get", { id }), callTool(b, "search", { query: "legacyword" })]);
   assert.equal(result(get).revision, 1);
   assert.equal(result(search).items[0].id, id);
-  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2]);
+  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2,3]);
   let warmSchemaCalls = 0;
   let warmPrepare = db.prepare;
   db.prepare = sql => {
@@ -808,7 +808,7 @@ test("schema writes occur only for authenticated valid storage calls and retry a
   assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
   env.DB.batch = batch;
   assert.equal(result(await callTool(env,"stats",{})).total_items,0);
-  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,3);
 });
 
 test("partially incorrect schema and future marker fail closed without rewriting tables", async () => {
@@ -816,7 +816,7 @@ test("partially incorrect schema and future marker fail closed without rewriting
   assert.equal((await callTool(partial,"stats",{})).isError,true);
   assert.equal(partial.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
   const future = makeEnv();
-  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(3)");
+  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(4)");
   assert.equal((await callTool(future,"stats",{})).isError,true);
 });
 
@@ -829,7 +829,7 @@ test("migration DDL and marker roll back together; lost commit response is safe 
   assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('sms_schema_migrations','item_history')").get().n,0);
   env.DB.batch = async statements => { await batch(statements); throw Error("response lost"); };
   assert.equal((await callTool(env,"stats",{})).isError,true);
-  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,2);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,3);
   env.DB.batch = async () => { throw Error("successful migration should not be repeated"); };
   assert.equal(result(await callTool(env,"stats",{})).total_items,0);
 });
@@ -864,4 +864,69 @@ test("usage rejects read-only, unauthenticated and arbitrary inputs before exter
     assert.equal(write.status,"unavailable");
     assert.equal(calls,5);
   } finally { globalThis.fetch = original; }
+});
+
+
+test("compact inline reverse and R2 forward histories keep exact bytes and bounded checkpoints", async () => {
+  for (const size of [60000,100000]) {
+    const env=makeEnv();
+    const versions=[Buffer.alloc(size,65)];
+    const {id}=result(await callTool(env,"put",{name:"large",text:versions[0].toString()}));
+    for(let i=1;i<=12;i++){
+      const bytes=Buffer.from(versions[i-1]);
+      bytes[i*17]=66+i;
+      versions.push(bytes);
+      const edited=result(await callTool(env,"edit",{id,expected_revision:i,name:"large",text:bytes.toString()}));
+      assert.equal(edited.revision,i+1);
+    }
+    for(let i=0;i<versions.length;i++){
+      const got=result(await callTool(env,"get",{id,revision:i+1}));
+      assert.deepEqual(Buffer.from(got.data_base64,"base64"),versions[i]);
+    }
+    assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id})).data_base64,"base64"),versions.at(-1));
+    const totals=result(await callTool(env,"stats",{}));
+    assert.equal(totals.logical_payload_bytes,size*13);
+    assert.ok(totals.payload_saved_bytes>size*7);
+    assert.equal(totals.d1_payload_bytes+totals.r2_payload_bytes,totals.logical_payload_bytes-totals.payload_saved_bytes);
+    assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM item_history WHERE index_text<>''").get().n,0);
+    if(size>65536) assert.equal(env.BUCKET._store.size,4);
+    else assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM item_history_delta WHERE patch IS NOT NULL").get().n,11);
+    // Transition to other storage, then retrieve all prior versions.
+    const transition=size>65536?"tiny":"Z".repeat(100000);
+    result(await callTool(env,"edit",{id,expected_revision:13,name:"transition",text:transition}));
+    for(let i=0;i<versions.length;i++) assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id,revision:i+1})).data_base64,"base64"),versions[i]);
+  }
+});
+
+
+test("v2 full history upgrades to v3 without rewriting old bytes; forward CAS and rollback", async () => {
+  const v2 = schemaSql.replace(/^CREATE TABLE IF NOT EXISTS item_(?:history_delta|forward_delta).*;\n/gm,"").replace("VALUES (1), (2), (3);","VALUES (1), (2);");
+  const env=makeEnv({DB:createMockD1(v2)});
+  const id="c".repeat(32);
+  env.DB._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
+    .run(id,"old","application/octet-stream",3,"d1",Buffer.from([1,2,3]),"2026-01-01");
+  env.DB._db.prepare("INSERT INTO item_history(id,revision,edit_id,name,media_type,bytes,storage,data,created_at,version_at,replaced_at,index_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(id,1,"legacy","first","application/octet-stream",2,"d1",Buffer.from([0,255]),"2026-01-01","2026-01-01","2026-01-02","custom");
+  assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id,revision:1})).data_base64,"base64"),Buffer.from([0,255]));
+  assert.equal(env.DB._db.prepare("SELECT MAX(version) AS n FROM sms_schema_migrations").get().n,3);
+  const bytes=Buffer.alloc(100000,42);
+  const big=result(await callTool(env,"put",{name:"binary",data_base64:bytes.toString("base64")}));
+  const args=(b)=>({id:big.id,expected_revision:1,name:"binary",data_base64:b.toString("base64")});
+  const first=Buffer.from(bytes),second=Buffer.from(bytes);
+  first[10]=0;second[11]=255;
+  const outcomes=await Promise.all([callTool(env,"edit",args(first)),callTool(env,"edit",args(second))]);
+  assert.equal(outcomes.filter(r=>!r.isError).length,1);
+  assert.equal(env.BUCKET._store.size,1);
+  const current=result(await callTool(env,"get",{id:big.id}));
+  const batch=env.DB.batch;
+  env.DB.batch=async statements=>batch([...statements,env.DB.prepare("INSERT INTO missing_table VALUES(1)")]);
+  const third=Buffer.from(current.data_base64,"base64");third[12]=9;
+  assert.equal((await callTool(env,"edit",{...args(third),expected_revision:2})).isError,true);
+  env.DB.batch=batch;
+  assert.deepEqual(result(await callTool(env,"get",{id:big.id})),current);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM item_forward_delta").get().n,1);
+  assert.equal(env.BUCKET._store.size,1);
+  // restore an older version as another edit.
+  result(await callTool(env,"edit",{...args(bytes),expected_revision:2}));
+  assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id:big.id})).data_base64,"base64"),bytes);
 });

@@ -18,7 +18,7 @@ Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give 
 - **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
 - **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
 - **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
-- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Correct a shared record without losing previous versions: [versioned edits and history](docs/edit-history.md).
+- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Correct a shared record without losing previous versions; compact deltas avoid duplicating near-identical originals: [versioned edits and history](docs/edit-history.md).
 - **Optional local encryption and read-only access.** Independent read/write credentials; the local stdio client offers end-to-end encryption for entries shared between trusted local agents using the same key.
 
 Model subscriptions and API usage are separate. Not every consumer chatbot accepts arbitrary MCP servers or fixed Bearer tokens. See [client requirements](docs/connect-agents.md) before configuring an agent.

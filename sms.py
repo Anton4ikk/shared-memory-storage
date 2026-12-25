@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import struct
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +26,28 @@ CURRENT_REVISION = "COALESCE((SELECT MAX(h.revision) FROM item_history h WHERE h
 CURRENT_VERSION_AT = "COALESCE((SELECT h.replaced_at FROM item_history h WHERE h.id=i.id ORDER BY h.revision DESC LIMIT 1),i.created_at)"
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9._~+/\-=]{32,256}")
 
+
+CHECKPOINT_INTERVAL = 8
+
+def reverse_delta(old: bytes, new: bytes):
+    prefix = suffix = 0
+    size = min(len(old),len(new))
+    # Python byte loops are bounded by 1 MiB originals.
+    while prefix < size and old[prefix] == new[prefix]:
+        prefix += 1
+    while suffix < size-prefix and old[len(old)-suffix-1] == new[len(new)-suffix-1]:
+        suffix += 1
+    if 8+len(old)-prefix-suffix >= len(old):
+        return None
+    return struct.pack(">II",prefix,suffix)+old[prefix:len(old)-suffix]
+
+def apply_delta(new: bytes, patch: bytes, length: int):
+    if len(patch)<8 or not 0<=length<=MAX_BYTES:
+        raise ValueError("Invalid revision delta.")
+    prefix,suffix=struct.unpack(">II",patch[:8])
+    if prefix+suffix>len(new) or prefix+suffix+len(patch)-8!=length:
+        raise ValueError("Invalid revision delta.")
+    return new[:prefix]+patch[8:]+(new[len(new)-suffix:] if suffix else b"")
 
 class Store:
     def __init__(self, path: str):
@@ -53,6 +76,11 @@ class Store:
                 version_at TEXT NOT NULL,
                 replaced_at TEXT NOT NULL,
                 index_text TEXT NOT NULL,
+                PRIMARY KEY(id,revision)
+            );
+            CREATE TABLE IF NOT EXISTS item_history_delta(
+                id TEXT NOT NULL, revision INTEGER NOT NULL, patch BLOB,
+                original_bytes INTEGER NOT NULL, index_from_payload INTEGER NOT NULL CHECK(index_from_payload IN (0,1)),
                 PRIMARY KEY(id,revision)
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS items_search
@@ -99,11 +127,20 @@ class Store:
                 or (index_text and not re.fullmatch(r"[a-f0-9]{16}(?: [a-f0-9]{16})*", index_text))
             ):
                 raise ValueError("Encrypted edits require a valid opaque envelope and metadata.")
+            patch = None
+            index_from_payload = False
+            if media_type != E2E_MEDIA_TYPE:
+                if expected_revision % CHECKPOINT_INTERVAL:
+                    patch = reverse_delta(row["data"], data)
+                index_from_payload = bool(row["index_text"]) and row["index_text"] == row["data"].decode("utf-8",errors="replace")[:MAX_INDEX]
             self.db.execute("""
                 INSERT INTO item_history(id,revision,name,media_type,data,created_at,version_at,replaced_at,index_text)
                 VALUES (?,?,?,?,?,?,?,?,?)
-            """, (doc_id, expected_revision, row["name"], row["media_type"], row["data"], row["created_at"],
-                  row["version_at"], now, row["index_text"]))
+            """, (doc_id, expected_revision, row["name"], row["media_type"], b"" if patch is not None else row["data"], row["created_at"],
+                  row["version_at"], now, "" if index_from_payload else row["index_text"]))
+            if patch is not None or index_from_payload:
+                self.db.execute("INSERT INTO item_history_delta VALUES (?,?,?,?,?)",
+                                (doc_id,expected_revision,patch,len(row["data"]),int(index_from_payload)))
             self.db.execute("UPDATE items SET name=?,media_type=?,data=? WHERE id=?",
                             (name, media_type, data, doc_id))
             self.db.execute("DELETE FROM items_search WHERE rowid=?", (row["rowid"],))
@@ -128,20 +165,33 @@ class Store:
 
     def get(self, doc_id: str, revision: int | None = None):
         with self.lock:
-            row = self.db.execute(f"""
-                SELECT * FROM (
+            chain = self.db.execute(f"""
+                WITH versions AS (
                     SELECT i.id,i.name,i.media_type,i.data,i.created_at,
-                           {CURRENT_REVISION} AS revision,{CURRENT_VERSION_AT} AS version_at
+                           {CURRENT_REVISION} AS revision,{CURRENT_VERSION_AT} AS version_at,NULL AS patch,length(i.data) AS original_bytes
                     FROM items i WHERE i.id=?
                     UNION ALL
-                    SELECT id,name,media_type,data,created_at,revision,version_at
-                    FROM item_history WHERE id=? AND revision=?
-                ) WHERE ? IS NULL OR revision=?
-            """, (doc_id, doc_id, revision, revision, revision)).fetchone()
-        if row is None:
+                    SELECT h.id,h.name,h.media_type,h.data,h.created_at,h.revision,h.version_at,d.patch,COALESCE(d.original_bytes,length(h.data))
+                    FROM item_history h LEFT JOIN item_history_delta d ON d.id=h.id AND d.revision=h.revision
+                    WHERE h.id=? AND h.revision BETWEEN ? AND ?
+                ), target AS (SELECT revision,patch FROM versions WHERE ? IS NULL OR revision=?)
+                SELECT v.* FROM versions v JOIN target t ON v.revision=t.revision OR (t.patch IS NOT NULL AND v.revision>t.revision AND v.revision<=t.revision+?)
+                ORDER BY v.revision LIMIT ?
+            """, (doc_id, doc_id, revision or -1, revision+CHECKPOINT_INTERVAL if revision else -1, revision, revision, CHECKPOINT_INTERVAL, CHECKPOINT_INTERVAL+1)).fetchall()
+        if not chain:
             raise ValueError("No entry with that ID or revision.")
-        item = dict(row)
+        item = dict(chain[0])
         data = item.pop("data")
+        if item.pop("patch") is not None:
+            end = next((i for i,row in enumerate(chain) if row["patch"] is None), -1)
+            if not 1<=end<=CHECKPOINT_INTERVAL:
+                raise ValueError("Revision checkpoint unavailable.")
+            data = chain[end]["data"]
+            for i in range(end-1,-1,-1):
+                if chain[i+1]["revision"] != chain[i]["revision"]+1:
+                    raise ValueError("Revision chain incomplete.")
+                data = apply_delta(data,chain[i]["patch"],chain[i]["original_bytes"])
+        item.pop("original_bytes")
         item["bytes"] = len(data)
         item["data_base64"] = base64.b64encode(data).decode("ascii")
         return item
@@ -154,8 +204,8 @@ class Store:
                            {CURRENT_REVISION} AS revision,{CURRENT_VERSION_AT} AS version_at,NULL AS replaced_at
                     FROM items i WHERE i.id=?
                     UNION ALL
-                    SELECT id,name,media_type,length(data),created_at,revision,version_at,replaced_at
-                    FROM item_history WHERE id=?
+                    SELECT h.id,h.name,h.media_type,COALESCE(d.original_bytes,length(h.data)),h.created_at,h.revision,h.version_at,h.replaced_at
+                    FROM item_history h LEFT JOIN item_history_delta d ON d.id=h.id AND d.revision=h.revision WHERE h.id=?
                 ) WHERE ? IS NULL OR revision<? ORDER BY revision DESC LIMIT ?
             """, (doc_id, doc_id, before_revision, before_revision, limit + 1)).fetchall()
         if not rows and before_revision is None:

@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS item_history (
 );
 
 
+CREATE TABLE IF NOT EXISTS item_history_delta (id TEXT NOT NULL, revision INTEGER NOT NULL, patch BLOB, original_bytes INTEGER NOT NULL, index_from_payload INTEGER NOT NULL CHECK(index_from_payload IN (0,1)), PRIMARY KEY(id,revision));
+CREATE TABLE IF NOT EXISTS item_forward_delta (id TEXT NOT NULL, revision INTEGER NOT NULL, patch BLOB NOT NULL, PRIMARY KEY(id,revision));
+
 -- Optional manual bootstrap; the Worker also applies these migrations automatically.
 CREATE TABLE IF NOT EXISTS sms_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
-INSERT OR IGNORE INTO sms_schema_migrations(version) VALUES (1), (2);
+INSERT OR IGNORE INTO sms_schema_migrations(version) VALUES (1), (2), (3);

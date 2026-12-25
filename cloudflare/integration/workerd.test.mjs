@@ -125,7 +125,7 @@ test("actual workerd upgrades legacy D1/R2 and preserves history across restart"
     assert.equal(stats.historical_revisions, 0);
     assert.equal(stats.d1_payload_bytes, NOTE.length);
     assert.equal(stats.r2_payload_bytes, ORIGINAL.length);
-    assert.deepEqual(await migrationMarkers(db), [1, 2]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: TEXT_ID })).data_base64, "base64"), NOTE);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID })).data_base64, "base64"), ORIGINAL);
     assert.deepEqual((await tool(mf, "search", { query: "legacy binary" })).items.map((i) => i.id), [BINARY_ID]);
@@ -144,7 +144,7 @@ test("actual workerd upgrades legacy D1/R2 and preserves history across restart"
   await withWorker(persist, async (mf) => {
     const db = await mf.getD1Database("DB");
     assert.equal((await tool(mf, "stats")).historical_revisions, 1);
-    assert.deepEqual(await migrationMarkers(db), [1, 2]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID, revision: 1 })).data_base64, "base64"), ORIGINAL);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID })).data_base64, "base64"), UPDATED);
   });
@@ -158,10 +158,36 @@ test("actual workerd bootstraps fresh D1 once for concurrent first calls", { tim
     assert.equal(await hasMarkerTable(db), false);
     const results = await Promise.all(Array.from({ length: 8 }, () => tool(mf, "stats")));
     assert.ok(results.every((r) => r.total_items === 0 && r.historical_revisions === 0));
-    assert.deepEqual(await migrationMarkers(db), [1, 2]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
     const entry = await tool(mf, "put", { name: "first.txt", text: "fresh database" }, WRITER);
     assert.equal(entry.revision, 1);
     assert.equal((await tool(mf, "stats")).total_items, 1);
     assert.equal(Buffer.from((await tool(mf, "get", { id: entry.id })).data_base64, "base64").toString(), "fresh database");
+  });
+});
+
+
+test("actual workerd compacts large R2 diffs and restores every original after restart", { timeout: 60000 }, async t=>{
+  const persist=await mkdtemp(join(tmpdir(),"sms-workerd-delta-"));
+  t.after(()=>rm(persist,{recursive:true,force:true}));
+  const versions=[Buffer.alloc(100000,65)];
+  let id;
+  await withWorker(persist,async mf=>{
+    id=(await tool(mf,"put",{name:"large",data_base64:versions[0].toString("base64")},WRITER)).id;
+    for(let i=1;i<=5;i++){
+      const bytes=Buffer.from(versions[i-1]); bytes[i*17]=66+i; versions.push(bytes);
+      await tool(mf,"edit",{id,expected_revision:i,name:"large",data_base64:bytes.toString("base64")},WRITER);
+    }
+    const stats=await tool(mf,"stats");
+    assert.equal(stats.logical_payload_bytes,600000);
+    assert.equal(stats.r2_payload_bytes,200000);
+    assert.equal(stats.d1_payload_bytes,36);
+  });
+  await withWorker(persist,async mf=>{
+    for(let i=0;i<versions.length;i++){
+      const got=await tool(mf,"get",{id,revision:i+1});
+      assert.deepEqual(Buffer.from(got.data_base64,"base64"),versions[i]);
+    }
+    assert.deepEqual(Buffer.from((await tool(mf,"get",{id})).data_base64,"base64"),versions.at(-1));
   });
 });

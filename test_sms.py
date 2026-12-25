@@ -172,3 +172,19 @@ class RemoteTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CompactHistoryTest(unittest.TestCase):
+    def test_large_exact_history(self):
+        store=Store(":memory:")
+        previous=bytearray(b"a"*200000)
+        versions=[bytes(previous)]
+        doc=store.put("large","text/plain",versions[0],versions[0].decode()[:65536])
+        for i in range(1,13):
+            previous[i*17]=65+i
+            versions.append(bytes(previous))
+            store.edit(doc["id"],i,"large","text/plain",versions[-1],versions[-1].decode()[:65536])
+        for i,original in enumerate(versions,1):
+            self.assertEqual(base64.b64decode(store.get(doc["id"],i)["data_base64"]),original)
+        self.assertEqual(store.db.execute("SELECT COUNT(*) FROM item_history_delta WHERE patch IS NOT NULL").fetchone()[0],11)
+        self.assertEqual(store.db.execute("SELECT COUNT(*) FROM item_history WHERE index_text<>''").fetchone()[0],0)
+        store.db.close()
