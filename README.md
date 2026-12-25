@@ -129,6 +129,7 @@ Cloudflare usage limits and application payload safeguards are different: see [c
 - [Local stdio client and E2E encryption](docs/local-stdio-e2e.md)
 - [Editing with durable history](docs/edit-history.md)
 - [Tools and limits](docs/tools.md) · [Configuration, security and backups](docs/configuration.md)
+- [Tests and pull-request checks](docs/testing.md)
 
 Found a bug or have an idea? Open an [issue](https://github.com/Anton4ikk/shared-memory-storage/issues).
 
