@@ -195,6 +195,30 @@ TOOLS.push({
 
 TOOLS.push(...HANDOFF_TOOLS);
 
+TOOLS.push(...[
+  {
+    name: "top",
+    description: "Find the heaviest Shared Memory entries by retained payload bytes, including history, compressed deltas and R2 checkpoints. Metadata only; does not download files.",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 25, default: 10 } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "delete",
+    description: "Permanently delete exactly one Shared Memory entry and every revision. Obtain explicit user approval for the specific ID and revision before calling. Retry the same ID and revision if R2 cleanup remains pending. Does not delete other referenced entries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", pattern: "^[a-f0-9]{32}$" },
+        expected_revision: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        confirm: { type: "boolean", description: "Must be true after the user explicitly confirms permanent deletion of this entry and all revisions." },
+      },
+      required: ["id", "expected_revision", "confirm"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+]);
+
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i += 1) {
     const code = str.charCodeAt(i);
@@ -304,6 +328,13 @@ export class SharedMemoryProxy {
         return this.list(args);
       case "stats":
         return this.stats(args);
+      case "top":
+        return this.remote.callTool("top", args);
+      case "delete":
+        if (args.confirm !== true || typeof args.id !== "string" || !HEX_ID_PATTERN.test(args.id) || !Number.isSafeInteger(args.expected_revision) || args.expected_revision < 1 || Object.keys(args).some(key=>!["id","expected_revision","confirm"].includes(key))) {
+          throw new Error("Provide an entry ID, expected_revision, and explicit confirm=true for permanent deletion.");
+        }
+        return this.remote.callTool("delete", args);
       case "usage":
         return this.remote.callTool("usage", args);
       case "edit":

@@ -125,7 +125,7 @@ test("actual workerd upgrades legacy D1/R2 and preserves history across restart"
     assert.equal(stats.historical_revisions, 0);
     assert.equal(stats.d1_payload_bytes, NOTE.length);
     assert.equal(stats.r2_payload_bytes, ORIGINAL.length);
-    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3, 4]);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: TEXT_ID })).data_base64, "base64"), NOTE);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID })).data_base64, "base64"), ORIGINAL);
     assert.deepEqual((await tool(mf, "search", { query: "legacy binary" })).items.map((i) => i.id), [BINARY_ID]);
@@ -144,7 +144,7 @@ test("actual workerd upgrades legacy D1/R2 and preserves history across restart"
   await withWorker(persist, async (mf) => {
     const db = await mf.getD1Database("DB");
     assert.equal((await tool(mf, "stats")).historical_revisions, 1);
-    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3, 4]);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID, revision: 1 })).data_base64, "base64"), ORIGINAL);
     assert.deepEqual(Buffer.from((await tool(mf, "get", { id: BINARY_ID })).data_base64, "base64"), UPDATED);
   });
@@ -158,7 +158,7 @@ test("actual workerd bootstraps fresh D1 once for concurrent first calls", { tim
     assert.equal(await hasMarkerTable(db), false);
     const results = await Promise.all(Array.from({ length: 8 }, () => tool(mf, "stats")));
     assert.ok(results.every((r) => r.total_items === 0 && r.historical_revisions === 0));
-    assert.deepEqual(await migrationMarkers(db), [1, 2, 3]);
+    assert.deepEqual(await migrationMarkers(db), [1, 2, 3, 4]);
     const entry = await tool(mf, "put", { name: "first.txt", text: "fresh database" }, WRITER);
     assert.equal(entry.revision, 1);
     assert.equal((await tool(mf, "stats")).total_items, 1);
@@ -213,5 +213,53 @@ test("workerd compact handoff survives restart and preserves prior author", {tim
     assert.equal(JSON.parse(Buffer.from(old.data_base64,"base64").toString()).author,"Claude");
     assert.equal((await call(mf,"sms_handoff",{...args,id:saved.id,expected_revision:2},READER)).isError,true);
     assert.equal((await tool(mf,"stats")).r2_payload_bytes,0);
+    assert.equal((await tool(mf,"delete",{id:saved.id,expected_revision:2,confirm:true},WRITER)).deleted,true);
+    assert.equal((await tool(mf,"sms_resume",{project:args.project})).found,false);
+    const recreated=await tool(mf,"sms_handoff",args,WRITER);
+    assert.notEqual(recreated.id,saved.id);
+    assert.equal((await tool(mf,"delete",{id:saved.id,expected_revision:2,confirm:true},WRITER)).deleted,true);
+    assert.equal((await tool(mf,"sms_resume",{project:args.project})).id,recreated.id);
+    assert.equal((await call(mf,"get",{id:saved.id,revision:1})).isError,true);
+  });
+});
+
+
+test("actual workerd top and delete compact R2 and D1 histories after restart", { timeout: 60000 }, async t=>{
+  const persist=await mkdtemp(join(tmpdir(),"sms-storage-delete-"));
+  t.after(()=>rm(persist,{recursive:true,force:true}));
+  let id,inline;
+  await withWorker(persist,async mf=>{
+    id=(await tool(mf,"put",{name:"large",text:"B".repeat(100000)},WRITER)).id;
+    inline=(await tool(mf,"put",{name:"small",text:"A".repeat(1000)},WRITER)).id;
+    await tool(mf,"edit",{id,expected_revision:1,name:"large",text:"B".repeat(99999)+"C"},WRITER);
+    await tool(mf,"edit",{id:inline,expected_revision:1,name:"small",text:"A".repeat(999)+"C"},WRITER);
+    // Construct an exact v3 shape with real compact histories, then cold-start.
+    const db=await mf.getD1Database("DB");
+    await db.batch([db.prepare("DROP TABLE item_delete_r2"),db.prepare("DROP TABLE item_deletions"),db.prepare("DELETE FROM sms_schema_migrations WHERE version=4")]);
+  });
+  await withWorker(persist,async mf=>{
+    const db=await mf.getD1Database("DB");
+    assert.deepEqual(await migrationMarkers(db),[1,2,3]);
+    const top=await tool(mf,"top");
+    assert.deepEqual(await migrationMarkers(db),[1,2,3,4]);
+    assert.deepEqual(top.items.map(r=>r.id),[id,inline]);
+    assert.equal(top.items[0].retained_payload_bytes,100009);
+    assert.equal(top.items[0].logical_payload_bytes,200000);
+    const failure=await call(mf,"delete",{id,expected_revision:2,confirm:true});
+    assert.equal(failure.isError,true);
+    assert.equal((await call(mf,"delete",{id,expected_revision:1,confirm:true},WRITER)).isError,true);
+    assert.equal((await tool(mf,"delete",{id,expected_revision:2,confirm:true},WRITER)).cleanup_pending,false);
+    assert.equal((await tool(mf,"delete",{id:inline,expected_revision:2,confirm:true},WRITER)).deleted,true);
+    assert.equal((await mf.getR2Bucket("BUCKET").then(b=>b.list())).objects.length,0);
+  });
+  await withWorker(persist,async mf=>{
+    assert.equal((await tool(mf,"delete",{id,expected_revision:2,confirm:true},WRITER)).deleted,true);
+    assert.equal((await call(mf,"get",{id,revision:1})).isError,true);
+    assert.equal((await call(mf,"get",{id:inline})).isError,true);
+    assert.deepEqual((await tool(mf,"top")).items,[]);
+    const stats=await tool(mf,"stats");
+    assert.equal(stats.r2_payload_bytes,0);
+    assert.equal(stats.d1_payload_bytes,0);
+    assert.equal(stats.pending_r2_objects,0);
   });
 });
