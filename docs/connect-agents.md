@@ -43,6 +43,16 @@ bearer_token_env_var = "SMS_TOKEN"
 
 Set `SMS_TOKEN` through your local secret storage/environment before starting the client. The configuration contains the environment variable **name**, not the token itself. See your client's documentation for how to load secrets securely. For other local stdio hosts, follow the [adapter setup](local-stdio-e2e.md).
 
+## Refresh MCP tools after a server update
+
+A Worker deployment updates the server, not necessarily every agent's cached MCP tool catalogue. After releases that add, remove, or change tool names, descriptions, or argument schemas, refresh each connected host's tools (MCP `tools/list`). A new chat may be enough in hosts that discover tools at session startup, but do not assume periodic discovery or that a successful call to an old tool proves the new catalogue is loaded. Changes to implementation behind an unchanged tool schema normally take effect on the server without a client reconnect.
+
+- **ChatGPT / Dot (custom MCP app):** in the web/desktop workspace app settings, open the SMS app and use **Refresh** / **Tool control** / **Manage actions** where available (an admin/owner may need to approve new tools). For a development app, use its tool scan if offered; otherwise reconnect or recreate just that connector with the same endpoint and credential. See [OpenAI's custom MCP app guide](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt). A Dot can retain an earlier approved catalogue across chat messages; starting another message alone is not a guaranteed refresh.
+- **Grok Bot:** open **Connect apps → Installed → Shared Memory**, reconnect if the control is available, then check the tool list. If the catalogue remains stale, remove and re-add just the custom connector with the same URL and Bearer credential. The [Grok Bot app guide](https://docs.grok.com/grok-bot/computer-and-apps) documents connection management, but does not promise a periodic tool-catalogue refresh. **Grok Build CLI** also has the documented `/mcps` menu with `r` to refresh after configuration edits.
+- **Claude Code / Codex:** start a fresh session or restart the MCP connection if tool discovery is stale (Claude Code: `/mcp` to inspect servers). **Gemini CLI:** use `/mcp reload` ([CLI reference](https://geminicli.com/docs/cli/cli-reference/)). If you use the local SMS stdio adapter, update its code too and restart the process.
+
+Check the host's available tools against the current [tool reference](tools.md); for example, `edit`, `history`, and `usage` should appear on a compatible current Cloudflare deployment. Configured credentials and access roles still apply. Refreshing or reinstalling only a connector does not delete SMS's D1/R2 or SQLite data; keep your endpoint and credentials and **never recreate the storage just to refresh tools**.
+
 ## Try a real handoff
 
 When you are ready to persist a harmless test note:

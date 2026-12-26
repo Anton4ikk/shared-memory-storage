@@ -22,7 +22,7 @@ Text edits reject empty or whitespace-only text and binary edits reject zero byt
 
 - **Cloudflare:** keep the existing D1/R2 bindings and backups. The Worker automatically applies versioned additive D1 migrations on its first authenticated, validated storage call. Existing entries become revision 1 without rewriting rows; no manual schema step or extra build API permission is required. If the upgrade fails, storage calls fail with a recoverable error and retry next time. See [Cloudflare updates](cloudflare-updates.md#4-automatic-database-migrations). Do not point at a new database or bucket unless you intend to start empty.
 - **Python/SQLite:** back up the database using SQLite's backup API or a consistent offline snapshot; the new server creates the history table on startup, preserving rows. [Local deployment](local.md).
-- Update the stdio client if you use it; refresh/reconnect each MCP connector so `edit`, `history` and optional `get.revision` are available. An old cached tool schema will not show the new operations. Do not deploy just because testing succeeded.
+- Update the stdio client if you use it; [refresh/reconnect each MCP connector](connect-agents.md#refresh-mcp-tools-after-a-server-update) so `edit`, `history` and optional `get.revision` are available. An old cached tool schema will not show the new operations. Do not deploy just because testing succeeded.
 - Test on a disposable deployment using a non-sensitive note. Edit once, retrieve version 1, check search now finds the new text, and verify stale edit/read-token edit fail. Only then enable on your main instance.
 
 ## Storage, reliability, and privacy
