@@ -15,6 +15,7 @@ Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give 
 ## Why Shared Memory MCP?
 
 - **Free personal cloud memory.** Run it on Cloudflare Workers Free with D1 and R2 Standard free usage. No VPS, Docker host, paid database, or custom domain required. Check [allowances and billing](docs/cloudflare-costs.md): R2 activation needs a billing profile and overages can cost money.
+- **SMS-aware tool discovery.** Tool descriptions and MCP server instructions distinguish SMS (“общая память”) from a model’s private memory. A compatible host can use this guidance; [set a host instruction](docs/connect-agents.md#make-agents-recognize-shared-memory) if needed.
 - **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
 - **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
 - **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
@@ -25,17 +26,38 @@ Model subscriptions and API usage are separate. Not every consumer chatbot accep
 
 ## One endpoint, many agents
 
-```text
-    GPT / Codex      Claude        Grok         Gemini
-          \              |          |             /
-                Your HTTPS MCP endpoint
-                        |
-                  Cloudflare Worker
-                  /               \
-            D1 database         R2 bucket
-          notes + search       original files
-               (your Cloudflare account)
+The agent's host selects tools in response to your request; SMS is not the host's own chat memory.
+
+```mermaid
+flowchart TB
+    subgraph AGENTS["AI agents (compatible MCP hosts)"]
+        direction LR
+        GPT["GPT / Codex"]
+        CLAUDE["Claude"]
+        GROK["Grok"]
+        GEMINI["Gemini"]
+    end
+    GPT --> DISCOVERY
+    CLAUDE --> DISCOVERY
+    GROK --> DISCOVERY
+    GEMINI --> DISCOVERY
+    DISCOVERY["SMS-aware tool selection<br/>MCP instructions + descriptions"]
+    DISCOVERY -->|"Authenticated HTTPS /mcp"| WORKER
+    subgraph CLOUD["Your Cloudflare account"]
+        direction TB
+        WORKER["SMS Worker<br/>Auth · search · handoff · versioned edits"]
+        WORKER --> D1[("D1<br/>Notes · handoffs · search index<br/>Metadata · compact history")]
+        WORKER --> R2[("R2<br/>Larger originals<br/>History checkpoints")]
+    end
+    classDef agent fill:#164e63,stroke:#22d3ee,color:#fff;
+    classDef server fill:#1e40af,stroke:#60a5fa,color:#fff;
+    classDef storage fill:#065f46,stroke:#34d399,color:#fff;
+    class GPT,CLAUDE,GROK,GEMINI agent;
+    class DISCOVERY,WORKER server;
+    class D1,R2 storage;
 ```
+
+Tool selection is a client-side behavior, not an extra proxy or AI service. Each agent connects directly to the same endpoint; a host that ignores MCP guidance may still need a user instruction.
 
 D1 holds metadata, keyword search and payloads up to 64 KiB by default. Larger originals use R2, with a default 1 MiB per-entry limit. No file is sent to a separate SMS backend.
 
@@ -43,9 +65,9 @@ Hosting in your Cloudflare account means that you own and control the resources,
 
 ## How it works
 
-1. Ask Claude to save a handoff: "Checkout regression only affects guest users after a retry."
-2. In a separate Codex session, ask it to find the handoff about "checkout regression."
-3. The second agent searches SMS, reads the saved original, and continues. Your next agent can do the same, even days later.
+1. Ask Claude to save a compact [conversation handoff](docs/conversation-handoff.md) to SMS for the project `checkout-regression`: goals, results, open questions, next steps and references.
+2. In a separate Codex session, ask it to resume `checkout-regression` from SMS.
+3. Codex reads the latest handoff, retrieves relevant referenced files, and continues with your authorization. Your next agent can do the same, even days later. The original conversation does not need to be copied.
 
 ### Core tools
 
@@ -58,9 +80,9 @@ Hosting in your Cloudflare account means that you own and control the resources,
 | `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
 | `stats` | Cloudflare Worker: inspect payload totals, observed physical D1 size and configured safety caps. |
+| `sms_handoff` | Save compact project context with author, dates and version history (plaintext). |
+| `sms_resume` | Retrieve the latest conversation handoff by project key (plaintext). |
 | `usage` | Optional owner-access Cloudflare account-wide usage estimates; requires an independent read-only analytics token. [Setup](docs/cloudflare-usage.md) |
-| `top` | Find the ten heaviest entries including retained history and deltas. |
-| `delete` | Explicitly delete one entry and its full history. [Storage Manager](docs/storage-manager.md) |
 
 See the [tool reference](docs/tools.md) for all supported tools and limits.
 

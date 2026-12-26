@@ -12,6 +12,7 @@ import {
   makeNeutralName,
 } from "./crypto.mjs";
 import { RemoteMcpClient } from "./remote.mjs";
+import { HANDOFF_TOOLS } from "./handoff.mjs";
 
 const HEX_ID_PATTERN = /^[a-f0-9]{32}$/;
 const CURSOR_PATTERN = /^[1-9][0-9]{0,15}$/;
@@ -21,7 +22,7 @@ export const TOOLS = [
   {
     name: "put",
     description:
-      "Save UTF-8 text or original file bytes. Optional index_text is searchable for binary files.",
+      "Save UTF-8 text or original file bytes to SMS Shared Memory (общая память, межагентная память) for use by other agents, not the host's personal memory. Optional index_text is searchable for binary files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -63,7 +64,7 @@ export const TOOLS = [
   {
     name: "search",
     description:
-      "Find saved files and notes by words. Returns matching IDs and short snippets.",
+      "Search SMS Shared Memory (общая память, межагентная память), not personal memory or chat history, for saved files and notes by words. Returns matching IDs and short snippets.",
     inputSchema: {
       type: "object",
       properties: {
@@ -92,7 +93,7 @@ export const TOOLS = [
   {
     name: "get",
     description:
-      "Return the current original or a specified historical revision as base64 with its name and media type.",
+      "Read an original from SMS Shared Memory or a specified historical revision as base64 with its name and media type.",
     inputSchema: {
       type: "object",
       properties: {
@@ -114,7 +115,7 @@ export const TOOLS = [
   {
     name: "list",
     description:
-      "List saved entries newest first, without their contents. Page with next_cursor. Cloudflare Worker backend only.",
+      "List SMS Shared Memory entries newest first, without their contents. Page with next_cursor. Cloudflare Worker backend only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -141,7 +142,7 @@ export const TOOLS = [
   {
     name: "stats",
     description:
-      "Return stored item counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
+      "Return SMS storage counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -157,7 +158,7 @@ export const TOOLS = [
 const revisionSchema = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 TOOLS.push({
   name: "edit",
-  description: "Replace one entry with a non-empty original and retain every previous revision. Read current revision first; stale edits are rejected.",
+  description: "Edit an existing SMS Shared Memory entry with a non-empty original and retain every previous revision. Read current revision first; stale edits are rejected.",
   inputSchema: {
     type: "object",
     properties: {
@@ -171,7 +172,7 @@ TOOLS.push({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, {
   name: "history",
-  description: "List this entry's current and previous revision metadata, newest first. Retrieve a version with get(id, revision).",
+  description: "List an SMS Shared Memory entry's current and previous revision metadata, newest first. Retrieve a version with get(id, revision).",
   inputSchema: {
     type: "object",
     properties: {
@@ -187,34 +188,12 @@ TOOLS.push({
 
 TOOLS.push({
   name: "usage",
-  description: "Optional Cloudflare account-wide quota estimates (write token only; separate analytics token required). Not a bill or exact remaining quota.",
+  description: "Inspect optional Cloudflare account-wide quota estimates for the SMS host (write token only; separate analytics token required). Not a bill or exact remaining quota.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, openWorldHint: true },
 });
 
-TOOLS.push(...[
-  {
-    name: "top",
-    description: "Find the heaviest Shared Memory entries by retained payload bytes, including history, compressed deltas and R2 checkpoints. Metadata only; does not download files.",
-    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 25, default: 10 } }, additionalProperties: false },
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  },
-  {
-    name: "delete",
-    description: "Permanently delete exactly one Shared Memory entry and every revision. Obtain explicit user approval for the specific ID and revision before calling. Retry the same ID and revision if R2 cleanup remains pending. Does not delete other referenced entries.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string", pattern: "^[a-f0-9]{32}$" },
-        expected_revision: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-        confirm: { type: "boolean", description: "Must be true after the user explicitly confirms permanent deletion of this entry and all revisions." },
-      },
-      required: ["id", "expected_revision", "confirm"],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-  },
-]);
+TOOLS.push(...HANDOFF_TOOLS);
 
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -325,19 +304,16 @@ export class SharedMemoryProxy {
         return this.list(args);
       case "stats":
         return this.stats(args);
-      case "top":
-        return this.remote.callTool("top", args);
-      case "delete":
-        if (args.confirm !== true || typeof args.id !== "string" || !HEX_ID_PATTERN.test(args.id) || !Number.isSafeInteger(args.expected_revision) || args.expected_revision < 1 || Object.keys(args).some(key=>!["id","expected_revision","confirm"].includes(key))) {
-          throw new Error("Provide an entry ID, expected_revision, and explicit confirm=true for permanent deletion.");
-        }
-        return this.remote.callTool("delete", args);
       case "usage":
         return this.remote.callTool("usage", args);
       case "edit":
         return this.edit(args);
       case "history":
         return this.history(args);
+      case "sms_handoff":
+      case "sms_resume":
+        if (this.mode === "e2e") throw new Error("Conversation handoff is not supported in E2E mode. Use encrypted put/edit/search instead.");
+        return this.remote.callTool(name,args);
       default:
         throw new Error(`Unknown tool: ${String(name)}`);
     }
