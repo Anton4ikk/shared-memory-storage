@@ -15,6 +15,7 @@ Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give 
 ## Why Shared Memory MCP?
 
 - **Free personal cloud memory.** Run it on Cloudflare Workers Free with D1 and R2 Standard free usage. No VPS, Docker host, paid database, or custom domain required. Check [allowances and billing](docs/cloudflare-costs.md): R2 activation needs a billing profile and overages can cost money.
+- **SMS-aware tool discovery.** Tool descriptions and MCP server instructions distinguish SMS (“общая память”) from a model’s private memory. A compatible host can use this guidance; [set a host instruction](docs/connect-agents.md#make-agents-recognize-shared-memory) if needed.
 - **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
 - **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
 - **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
@@ -25,17 +26,38 @@ Model subscriptions and API usage are separate. Not every consumer chatbot accep
 
 ## One endpoint, many agents
 
-```text
-    GPT / Codex      Claude        Grok         Gemini
-          \              |          |             /
-                Your HTTPS MCP endpoint
-                        |
-                  Cloudflare Worker
-                  /               \
-            D1 database         R2 bucket
-          notes + search       original files
-               (your Cloudflare account)
+The agent's host selects tools in response to your request; SMS is not the host's own chat memory.
+
+```mermaid
+flowchart TB
+    subgraph AGENTS["AI agents (compatible MCP hosts)"]
+        direction LR
+        GPT["GPT / Codex"]
+        CLAUDE["Claude"]
+        GROK["Grok"]
+        GEMINI["Gemini"]
+    end
+    GPT --> DISCOVERY
+    CLAUDE --> DISCOVERY
+    GROK --> DISCOVERY
+    GEMINI --> DISCOVERY
+    DISCOVERY["SMS-aware tool selection<br/>MCP instructions + descriptions"]
+    DISCOVERY -->|"Authenticated HTTPS /mcp"| WORKER
+    subgraph CLOUD["Your Cloudflare account"]
+        direction TB
+        WORKER["SMS Worker<br/>Auth · search · versioned edits"]
+        WORKER --> D1[("D1<br/>Notes · metadata · search index<br/>Compact history")]
+        WORKER --> R2[("R2<br/>Larger originals<br/>History checkpoints")]
+    end
+    classDef agent fill:#164e63,stroke:#22d3ee,color:#fff;
+    classDef server fill:#1e40af,stroke:#60a5fa,color:#fff;
+    classDef storage fill:#065f46,stroke:#34d399,color:#fff;
+    class GPT,CLAUDE,GROK,GEMINI agent;
+    class DISCOVERY,WORKER server;
+    class D1,R2 storage;
 ```
+
+Tool selection is a client-side behavior, not an extra proxy or AI service. Each agent connects directly to the same endpoint; a host that ignores MCP guidance may still need a user instruction.
 
 D1 holds metadata, keyword search and payloads up to 64 KiB by default. Larger originals use R2, with a default 1 MiB per-entry limit. No file is sent to a separate SMS backend.
 
