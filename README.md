@@ -45,8 +45,8 @@ flowchart TB
     DISCOVERY -->|"Authenticated HTTPS /mcp"| WORKER
     subgraph CLOUD["Your Cloudflare account"]
         direction TB
-        WORKER["SMS Worker<br/>Auth · search · versioned edits"]
-        WORKER --> D1[("D1<br/>Notes · metadata · search index<br/>Compact history")]
+        WORKER["SMS Worker<br/>Auth · search · handoff · versioned edits"]
+        WORKER --> D1[("D1<br/>Notes · handoffs · search index<br/>Metadata · compact history")]
         WORKER --> R2[("R2<br/>Larger originals<br/>History checkpoints")]
     end
     classDef agent fill:#164e63,stroke:#22d3ee,color:#fff;
@@ -65,9 +65,9 @@ Hosting in your Cloudflare account means that you own and control the resources,
 
 ## How it works
 
-1. Ask Claude to save a handoff: "Checkout regression only affects guest users after a retry."
-2. In a separate Codex session, ask it to find the handoff about "checkout regression."
-3. The second agent searches SMS, reads the saved original, and continues. Your next agent can do the same, even days later.
+1. Ask Claude to save a compact [conversation handoff](docs/conversation-handoff.md) to SMS for the project `checkout-regression`: goals, results, open questions, next steps and references.
+2. In a separate Codex session, ask it to resume `checkout-regression` from SMS.
+3. Codex reads the latest handoff, retrieves relevant referenced files, and continues with your authorization. Your next agent can do the same, even days later. The original conversation does not need to be copied.
 
 ### Core tools
 
@@ -80,6 +80,8 @@ Hosting in your Cloudflare account means that you own and control the resources,
 | `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
 | `stats` | Cloudflare Worker: inspect payload totals, observed physical D1 size and configured safety caps. |
+| `sms_handoff` | Save compact project context with author, dates and version history (plaintext). |
+| `sms_resume` | Retrieve the latest conversation handoff by project key (plaintext). |
 | `usage` | Optional owner-access Cloudflare account-wide usage estimates; requires an independent read-only analytics token. [Setup](docs/cloudflare-usage.md) |
 
 See the [tool reference](docs/tools.md) for all supported tools and limits.
