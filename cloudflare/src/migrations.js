@@ -4,6 +4,7 @@ const MIGRATIONS = [
   { version: 1, statements: ["CREATE TABLE IF NOT EXISTS items (\n  rowid INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  name TEXT NOT NULL,\n  media_type TEXT NOT NULL,\n  bytes INTEGER NOT NULL,\n  storage TEXT NOT NULL,\n  data BLOB,\n  r2_key TEXT,\n  created_at TEXT NOT NULL\n)","CREATE VIRTUAL TABLE IF NOT EXISTS items_search\n  USING fts5(name, body, tokenize='unicode61')"] },
   { version: 2, statements: ["CREATE TABLE IF NOT EXISTS item_history (\n  id TEXT NOT NULL,\n  revision INTEGER NOT NULL CHECK (revision >= 1),\n  edit_id TEXT NOT NULL UNIQUE,\n  name TEXT NOT NULL,\n  media_type TEXT NOT NULL,\n  bytes INTEGER NOT NULL,\n  storage TEXT NOT NULL,\n  data BLOB,\n  r2_key TEXT,\n  created_at TEXT NOT NULL,\n  version_at TEXT NOT NULL,\n  replaced_at TEXT NOT NULL,\n  index_text TEXT NOT NULL,\n  PRIMARY KEY (id, revision)\n)"] },
   { version: 3, statements: ["CREATE TABLE IF NOT EXISTS item_history_delta (id TEXT NOT NULL, revision INTEGER NOT NULL, patch BLOB, original_bytes INTEGER NOT NULL, index_from_payload INTEGER NOT NULL CHECK(index_from_payload IN (0,1)), PRIMARY KEY(id,revision))","CREATE TABLE IF NOT EXISTS item_forward_delta (id TEXT NOT NULL, revision INTEGER NOT NULL, patch BLOB NOT NULL, PRIMARY KEY(id,revision))"] },
+  { version: 4, statements: ["CREATE TABLE IF NOT EXISTS item_deletions (id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, deleted_at TEXT NOT NULL, operation_id TEXT NOT NULL UNIQUE)","CREATE TABLE IF NOT EXISTS item_delete_r2 (id TEXT NOT NULL, r2_key TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(id,r2_key))"] },
 ];
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
@@ -17,6 +18,8 @@ const TABLES = [
   { version: 2, name: "item_history", columns: ["id", "revision", "edit_id", "name", "media_type", "bytes", "storage", "data", "r2_key", "created_at", "version_at", "replaced_at", "index_text"], pk: ["id", "revision"] },
   { version: 3, name: "item_forward_delta", columns: ["id","revision","patch"], pk: ["id","revision"] },
   { version: 3, name: "item_history_delta", columns: ["id","revision","patch","original_bytes","index_from_payload"], pk: ["id","revision"] },
+  { version: 4, name: "item_deletions", columns: ["id","revision","deleted_at","operation_id"], pk: ["id"] },
+  { version: 4, name: "item_delete_r2", columns: ["id","r2_key","bytes"], pk: ["id","r2_key"] },
 ];
 
 async function validateExistingTables(db, version) {

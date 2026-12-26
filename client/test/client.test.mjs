@@ -688,7 +688,7 @@ test("full stdio JSON-RPC integration test (initialize -> tools/list -> put -> s
     assert.equal(listRes.id, 3);
     assert.deepEqual(
       listRes.result.tools.map((t) => t.name),
-      ["put", "search", "get", "list", "stats", "edit", "history", "usage"],
+      ["put", "search", "get", "list", "stats", "edit", "history", "usage", "top", "delete"],
     );
 
     // 5. put

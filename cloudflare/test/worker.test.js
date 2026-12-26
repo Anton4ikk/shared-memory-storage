@@ -209,7 +209,7 @@ test("MCP protocol methods: initialize, notifications/initialized, tools/list", 
   });
   assert.equal(list.status, 200);
   const names = list.json.result.tools.map((t) => t.name);
-  assert.deepEqual(names, ["put", "search", "get", "list", "stats", "edit", "history", "usage"]);
+  assert.deepEqual(names, ["put", "search", "get", "list", "stats", "edit", "history", "usage", "top", "delete"]);
 });
 
 test("put small text -> D1, Unicode/Russian FTS5 search, get exact bytes", async () => {
@@ -714,6 +714,15 @@ test("encrypted edit through stdio handler and Worker preserves encrypted old ve
     id: saved.id, expected_revision: 2, name: "wrong-name", text: "wrong-key",
   }));
   assert.equal(result(await callTool(env, "history", { id: saved.id })).revisions.length, 2);
+  const beforeTop = wire.length;
+  const top = result(await local("top",{}));
+  assert.equal(top.items[0].id,saved.id);
+  assert.match(top.items[0].name,/^enc-[a-f0-9]{12}$/);
+  assert.equal(wire.length,beforeTop+1);
+  assert.equal((await local("delete",{id:saved.id,expected_revision:2,confirm:false})).isError,true);
+  assert.equal(wire.length,beforeTop+1); // no remote call without confirmation
+  assert.equal(result(await local("delete",{id:saved.id,expected_revision:2,confirm:true})).deleted,true);
+  assert.equal((await local("get",{id:saved.id,revision:1})).isError,true);
   assert.doesNotMatch(JSON.stringify(wire), /private-name|private-new|секретно|oldword|secret-newword|wrong-name|wrong-key/);
 });
 
@@ -767,7 +776,7 @@ test("fresh and legacy databases upgrade automatically; independent bindings and
   const [get, search] = await Promise.all([callTool(a, "get", { id }), callTool(b, "search", { query: "legacyword" })]);
   assert.equal(result(get).revision, 1);
   assert.equal(result(search).items[0].id, id);
-  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2,3]);
+  assert.deepEqual(db._db.prepare("SELECT version FROM sms_schema_migrations ORDER BY version").all().map(row => row.version), [1,2,3,4]);
   let warmSchemaCalls = 0;
   let warmPrepare = db.prepare;
   db.prepare = sql => {
@@ -808,7 +817,7 @@ test("schema writes occur only for authenticated valid storage calls and retry a
   assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
   env.DB.batch = batch;
   assert.equal(result(await callTool(env,"stats",{})).total_items,0);
-  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,3);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,4);
 });
 
 test("partially incorrect schema and future marker fail closed without rewriting tables", async () => {
@@ -816,7 +825,7 @@ test("partially incorrect schema and future marker fail closed without rewriting
   assert.equal((await callTool(partial,"stats",{})).isError,true);
   assert.equal(partial.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sms_schema_migrations'").get().n,0);
   const future = makeEnv();
-  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(4)");
+  future.DB._db.exec("INSERT INTO sms_schema_migrations(version) VALUES(5)");
   assert.equal((await callTool(future,"stats",{})).isError,true);
 });
 
@@ -829,7 +838,7 @@ test("migration DDL and marker roll back together; lost commit response is safe 
   assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('sms_schema_migrations','item_history')").get().n,0);
   env.DB.batch = async statements => { await batch(statements); throw Error("response lost"); };
   assert.equal((await callTool(env,"stats",{})).isError,true);
-  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,3);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_schema_migrations").get().n,4);
   env.DB.batch = async () => { throw Error("successful migration should not be repeated"); };
   assert.equal(result(await callTool(env,"stats",{})).total_items,0);
 });
@@ -900,7 +909,7 @@ test("compact inline reverse and R2 forward histories keep exact bytes and bound
 
 
 test("v2 full history upgrades to v3 without rewriting old bytes; forward CAS and rollback", async () => {
-  const v2 = schemaSql.replace(/^CREATE TABLE IF NOT EXISTS item_(?:history_delta|forward_delta).*;\n/gm,"").replace("VALUES (1), (2), (3);","VALUES (1), (2);");
+  const v2 = schemaSql.replace(/^CREATE TABLE IF NOT EXISTS item_(?:history_delta|forward_delta|deletions|delete_r2).*;\n/gm,"").replace("VALUES (1), (2), (3), (4);","VALUES (1), (2);");
   const env=makeEnv({DB:createMockD1(v2)});
   const id="c".repeat(32);
   env.DB._db.prepare("INSERT INTO items(id,name,media_type,bytes,storage,data,created_at) VALUES (?,?,?,?,?,?,?)")
@@ -908,7 +917,7 @@ test("v2 full history upgrades to v3 without rewriting old bytes; forward CAS an
   env.DB._db.prepare("INSERT INTO item_history(id,revision,edit_id,name,media_type,bytes,storage,data,created_at,version_at,replaced_at,index_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(id,1,"legacy","first","application/octet-stream",2,"d1",Buffer.from([0,255]),"2026-01-01","2026-01-01","2026-01-02","custom");
   assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id,revision:1})).data_base64,"base64"),Buffer.from([0,255]));
-  assert.equal(env.DB._db.prepare("SELECT MAX(version) AS n FROM sms_schema_migrations").get().n,3);
+  assert.equal(env.DB._db.prepare("SELECT MAX(version) AS n FROM sms_schema_migrations").get().n,4);
   const bytes=Buffer.alloc(100000,42);
   const big=result(await callTool(env,"put",{name:"binary",data_base64:bytes.toString("base64")}));
   const args=(b)=>({id:big.id,expected_revision:1,name:"binary",data_base64:b.toString("base64")});
@@ -929,4 +938,110 @@ test("v2 full history upgrades to v3 without rewriting old bytes; forward CAS an
   // restore an older version as another edit.
   result(await callTool(env,"edit",{...args(bytes),expected_revision:2}));
   assert.deepEqual(Buffer.from(result(await callTool(env,"get",{id:big.id})).data_base64,"base64"),bytes);
+});
+
+
+test("top orders physically retained history, no payload download; delete auth/CAS and exact single-ID", async () => {
+  const env = makeEnv();
+  const inline = result(await callTool(env,"put",{name:"inline",text:"A".repeat(60000)}));
+  const remote = result(await callTool(env,"put",{name:"remote",text:"B".repeat(100000)}));
+  const other = result(await callTool(env,"put",{name:"other",text:"other unrelated "+remote.id}));
+  result(await callTool(env,"edit",{id:inline.id,expected_revision:1,name:"inline",text:"A".repeat(59999)+"C"}));
+  result(await callTool(env,"edit",{id:remote.id,expected_revision:1,name:"remote",text:"B".repeat(99999)+"C"}));
+  const get = env.BUCKET.get;
+  env.BUCKET.get = async () => { throw Error("top must not fetch objects"); };
+  const top = result(await callTool(env,"top",{}, {token: READ_TOKEN})).items;
+  env.BUCKET.get = get;
+  assert.deepEqual(top.map(i=>i.id),[remote.id,inline.id,other.id]);
+  assert.equal(top[0].r2_payload_bytes,100000);
+  assert.equal(top[0].d1_payload_bytes,9);
+  assert.equal(top[1].retained_payload_bytes,60009);
+  assert.equal(top[0].logical_payload_bytes,200000);
+  assert.equal(top[0].revision,2);
+  assert.equal(top[0].historical_revisions,1);
+  assert.equal(top[0].data_base64,undefined);
+  assert.equal(result(await callTool(env,"top",{limit:1})).items.length,1);
+  assert.equal((await callTool(env,"top",{limit:26})).isError,true);
+  const args = {id:remote.id,expected_revision:2,confirm:true};
+  for (const invalid of [{...args,confirm:false},{...args,confirm:"true"},{id:remote.id,expected_revision:2},{...args,expected_revision:1},{...args,id:[remote.id]}]) {
+    assert.equal((await callTool(env,"delete",invalid)).isError,true);
+  }
+  assert.equal((await callTool(env,"delete",args,{token:READ_TOKEN})).isError,true);
+  assert.equal((await callTool(env,"delete",{...args,id:"f".repeat(32)})).isError,true);
+  assert.equal(result(await callTool(env,"delete",args)).cleanup_pending,false);
+  assert.equal(result(await callTool(env,"delete",args)).deleted,true); // idempotent retry
+  assert.equal((await callTool(env,"delete",{...args,expected_revision:1})).isError,true);
+  assert.equal((await callTool(env,"get",{id:remote.id})).isError,true);
+  assert.equal((await callTool(env,"get",{id:remote.id,revision:1})).isError,true);
+  assert.equal((await callTool(env,"history",{id:remote.id})).isError,true);
+  assert.deepEqual(result(await callTool(env,"search",{query:"remote"})).items,[]);
+  assert.equal(result(await callTool(env,"get",{id:other.id})).id,other.id);
+  assert.equal(env.BUCKET._store.size,0);
+  assert.equal(result(await callTool(env,"delete",{id:inline.id,expected_revision:2,confirm:true})).deleted,true);
+  for (const table of ["item_history","item_history_delta","item_forward_delta"]) assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM "+table).get().n,0);
+  assert.equal(result(await callTool(env,"stats",{})).r2_payload_bytes,0);
+  assert.deepEqual(result(await callTool(env,"search",{query:"inline"})).items,[]);
+});
+
+test("R2 cleanup failure and lost D1 response preserve durable pending capacity; retry after new binding", async () => {
+  const env = makeEnv({ SMS_R2_MAX_BYTES:"160000" });
+  const doc = result(await callTool(env,"put",{name:"large",text:"R".repeat(100000)}));
+  const args = {id:doc.id,expected_revision:1,confirm:true};
+  const batch = env.DB.batch;
+  env.DB.batch = async statements => batch([...statements,env.DB.prepare("INSERT INTO nonexistent VALUES (1)")]);
+  assert.equal((await callTool(env,"delete",args)).isError,true);
+  assert.equal(env.BUCKET._store.size,1);
+  assert.equal(result(await callTool(env,"get",{id:doc.id})).id,doc.id);
+  assert.equal(result(await callTool(env,"search",{query:"large"})).items.length,1);
+  env.DB.batch = async statements => { await batch(statements); throw Error("response lost"); };
+  assert.equal((await callTool(env,"delete",args)).isError,true);
+  env.DB.batch = batch;
+  assert.equal(env.BUCKET._store.size,1);
+  assert.equal((await callTool(env,"get",{id:doc.id})).isError,true);
+  const originalDelete = env.BUCKET.delete;
+  env.BUCKET.delete = async () => {throw Error("temporary provider failure");};
+  const pending = result(await callTool(env,"delete",args));
+  assert.equal(pending.cleanup_pending,true);
+  assert.equal(pending.pending_r2_bytes,100000);
+  const stats = result(await callTool(env,"stats",{}));
+  assert.equal(stats.r2_payload_bytes,100000);
+  assert.equal(stats.pending_r2_bytes,100000);
+  const top = result(await callTool(env,"top",{}));
+  assert.deepEqual(top.items,[]);
+  assert.equal(top.pending_deletions[0].id,doc.id);
+  assert.equal((await callTool(env,"put",{name:"overcap",text:"S".repeat(70000)})).isError,true);
+  env.BUCKET.delete = originalDelete;
+  const restarted = {...env,DB:createMockD1("",env.DB._db)};
+  assert.equal(result(await callTool(restarted,"delete",args)).cleanup_pending,false);
+  assert.equal(result(await callTool(restarted,"stats",{})).r2_payload_bytes,0);
+  assert.equal(env.BUCKET._store.size,0);
+  result(await callTool(restarted,"put",{name:"fits",text:"S".repeat(70000)}));
+});
+
+test("concurrent edit and deletion cannot both commit at same revision; R2 cleanup bounded", async () => {
+  const env=makeEnv();
+  const big=result(await callTool(env,"put",{name:"big",text:"B".repeat(70000)}));
+  const originalPut=env.BUCKET.put;
+  let staged;
+  const ready=new Promise(r=>{staged=r;});
+  let release;
+  const pause=new Promise(r=>{release=r;});
+  env.BUCKET.put=async (...args)=>{await originalPut(...args);staged();await pause;};
+  const edit=callTool(env,"edit",{id:big.id,expected_revision:1,name:"big",text:"C".repeat(70000)});
+  await ready;
+  try {
+    assert.equal(result(await callTool(env,"delete",{id:big.id,expected_revision:1,confirm:true})).cleanup_pending,false);
+  } finally {release();}
+  assert.equal((await edit).isError,true);
+  env.BUCKET.put=originalPut;
+  assert.equal(env.BUCKET._store.size,0);
+  const many=result(await callTool(env,"put",{name:"many",text:"x".repeat(70000)}));
+  for(let i=1;i<=11;i++) result(await callTool(env,"edit",{id:many.id,expected_revision:i,name:"many",text:String.fromCharCode(65+i).repeat(70000)}));
+  const args={id:many.id,expected_revision:12,confirm:true};
+  const first=result(await callTool(env,"delete",args));
+  assert.equal(first.cleanup_pending,true);
+  assert.equal(first.pending_r2_objects,2);
+  assert.equal(env.BUCKET._store.size,2);
+  assert.equal(result(await callTool(env,"delete",args)).cleanup_pending,false);
+  assert.equal(env.BUCKET._store.size,0);
 });
