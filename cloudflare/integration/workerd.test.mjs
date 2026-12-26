@@ -191,3 +191,27 @@ test("actual workerd compacts large R2 diffs and restores every original after r
     assert.deepEqual(Buffer.from((await tool(mf,"get",{id})).data_base64,"base64"),versions.at(-1));
   });
 });
+
+test("workerd compact handoff survives restart and preserves prior author", {timeout:60000},async t=>{
+  const persist=await mkdtemp(join(tmpdir(),"sms-handoff-"));
+  t.after(()=>rm(persist,{recursive:true,force:true}));
+  const args={project:"checkout",author:"Claude",goal:"Cross-agent continuation",expected_revision:0,results:["API passed"],next_steps:["Mobile smoke"]};
+  let saved;
+  await withWorker(persist,async mf=>{
+    const candidates=await Promise.all([call(mf,"sms_handoff",args,WRITER),call(mf,"sms_handoff",args,WRITER)]);
+    assert.equal(candidates.filter(r=>!r.isError).length,1);
+    saved=candidates.find(r=>!r.isError).structuredContent;
+    const updated=await tool(mf,"sms_handoff",{...args,author:"Grok",next_steps:["Mobile smoke passed"],id:saved.id,expected_revision:1},WRITER);
+    assert.equal(updated.revision,2);
+  });
+  await withWorker(persist,async mf=>{
+    const current=await tool(mf,"sms_resume",{project:args.project});
+    assert.equal(current.handoff.author,"Grok");
+    assert.equal(current.revision,2);
+    assert.equal(current.id,saved.id);
+    const old=await tool(mf,"get",{id:saved.id,revision:1});
+    assert.equal(JSON.parse(Buffer.from(old.data_base64,"base64").toString()).author,"Claude");
+    assert.equal((await call(mf,"sms_handoff",{...args,id:saved.id,expected_revision:2},READER)).isError,true);
+    assert.equal((await tool(mf,"stats")).r2_payload_bytes,0);
+  });
+});

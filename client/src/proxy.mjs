@@ -12,6 +12,7 @@ import {
   makeNeutralName,
 } from "./crypto.mjs";
 import { RemoteMcpClient } from "./remote.mjs";
+import { HANDOFF_TOOLS } from "./handoff.mjs";
 
 const HEX_ID_PATTERN = /^[a-f0-9]{32}$/;
 const CURSOR_PATTERN = /^[1-9][0-9]{0,15}$/;
@@ -192,6 +193,8 @@ TOOLS.push({
   annotations: { readOnlyHint: true, openWorldHint: true },
 });
 
+TOOLS.push(...HANDOFF_TOOLS);
+
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i += 1) {
     const code = str.charCodeAt(i);
@@ -307,6 +310,10 @@ export class SharedMemoryProxy {
         return this.edit(args);
       case "history":
         return this.history(args);
+      case "sms_handoff":
+      case "sms_resume":
+        if (this.mode === "e2e") throw new Error("Conversation handoff is not supported in E2E mode. Use encrypted put/edit/search instead.");
+        return this.remote.callTool(name,args);
       default:
         throw new Error(`Unknown tool: ${String(name)}`);
     }

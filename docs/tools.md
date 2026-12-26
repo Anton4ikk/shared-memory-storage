@@ -9,9 +9,13 @@
 | `history` | `id`, optional `limit` (1–25, default 10), optional `before_revision` | Revision metadata newest first, `next_before_revision` for paging; no contents | Read or write |
 | `list` | optional `limit` (default 10, maximum 25), optional `cursor` | Entries newest first with ID, name, media type, byte count, storage and creation time, plus `next_cursor` (`null` on the last page). Never returns contents | Read or write; Cloudflare Worker only |
 | `stats` | None | Store payload totals, history, observed physical D1 bytes and caps | Read or write; Cloudflare Worker only |
+| `sms_handoff` | `project`, `author`, `goal`, `expected_revision`; optional `id`, decisions, results, open questions, next steps, reference IDs | Stable ID, revision, timestamps and whether changed | Write; plaintext only |
+| `sms_resume` | `project` | Latest compact handoff (or `found: false`) and metadata | Read or write; plaintext only |
 | `usage` | None | Optional account-wide approximate Cloudflare metrics, published Free reference limits | Write token only; Cloudflare Worker only, [setup](cloudflare-usage.md) |
 
-Example handoff:
+For structured cross-agent continuation, see [Conversation Handoff](conversation-handoff.md). The regular file workflow below also remains available.
+
+Example file handoff:
 
 1. `put({"name":"qa-handoff.md","text":"Checkout regression only affects guest users after a retry."})`
 2. In another MCP client, call `search({"query":"checkout regression"})`.

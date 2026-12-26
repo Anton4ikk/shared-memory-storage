@@ -68,7 +68,7 @@ export function createJsonRpcHandler(proxy) {
       return {
         jsonrpc: "2.0",
         id: id ?? null,
-        result: { tools: TOOLS },
+        result: { tools: proxy.mode === "e2e" ? TOOLS.filter(tool => !["sms_handoff","sms_resume"].includes(tool.name)) : TOOLS },
       };
     }
 
