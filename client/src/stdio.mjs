@@ -16,7 +16,7 @@ function buildInstructions(mode) {
   if (mode === "e2e") {
     return "End-to-end encrypted Shared Memory MCP client. Uploads and keyword searches are encrypted or blinded locally before leaving this machine. " + BASE_INSTRUCTIONS;
   }
-  return BASE_INSTRUCTIONS;
+  return BASE_INSTRUCTIONS + " For explicit project conversation handoffs use sms_handoff; to continue from its latest state use sms_resume.";
 }
 
 export function createJsonRpcHandler(proxy) {
@@ -71,7 +71,7 @@ export function createJsonRpcHandler(proxy) {
       return {
         jsonrpc: "2.0",
         id: id ?? null,
-        result: { tools: TOOLS },
+        result: { tools: proxy.mode === "e2e" ? TOOLS.filter(tool => !["sms_handoff","sms_resume"].includes(tool.name)) : TOOLS },
       };
     }
 
