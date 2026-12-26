@@ -22,7 +22,7 @@ export const TOOLS = [
   {
     name: "put",
     description:
-      "Save UTF-8 text or original file bytes. Optional index_text is searchable for binary files.",
+      "Save UTF-8 text or original file bytes to SMS Shared Memory (общая память, межагентная память) for use by other agents, not the host's personal memory. Optional index_text is searchable for binary files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -64,7 +64,7 @@ export const TOOLS = [
   {
     name: "search",
     description:
-      "Find saved files and notes by words. Returns matching IDs and short snippets.",
+      "Search SMS Shared Memory (общая память, межагентная память), not personal memory or chat history, for saved files and notes by words. Returns matching IDs and short snippets.",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,7 +93,7 @@ export const TOOLS = [
   {
     name: "get",
     description:
-      "Return the current original or a specified historical revision as base64 with its name and media type.",
+      "Read an original from SMS Shared Memory or a specified historical revision as base64 with its name and media type.",
     inputSchema: {
       type: "object",
       properties: {
@@ -115,7 +115,7 @@ export const TOOLS = [
   {
     name: "list",
     description:
-      "List saved entries newest first, without their contents. Page with next_cursor. Cloudflare Worker backend only.",
+      "List SMS Shared Memory entries newest first, without their contents. Page with next_cursor. Cloudflare Worker backend only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -142,7 +142,7 @@ export const TOOLS = [
   {
     name: "stats",
     description:
-      "Return stored item counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
+      "Return SMS storage counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -158,7 +158,7 @@ export const TOOLS = [
 const revisionSchema = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 TOOLS.push({
   name: "edit",
-  description: "Replace one entry with a non-empty original and retain every previous revision. Read current revision first; stale edits are rejected.",
+  description: "Edit an existing SMS Shared Memory entry with a non-empty original and retain every previous revision. Read current revision first; stale edits are rejected.",
   inputSchema: {
     type: "object",
     properties: {
@@ -172,7 +172,7 @@ TOOLS.push({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, {
   name: "history",
-  description: "List this entry's current and previous revision metadata, newest first. Retrieve a version with get(id, revision).",
+  description: "List an SMS Shared Memory entry's current and previous revision metadata, newest first. Retrieve a version with get(id, revision).",
   inputSchema: {
     type: "object",
     properties: {
@@ -188,7 +188,7 @@ TOOLS.push({
 
 TOOLS.push({
   name: "usage",
-  description: "Optional Cloudflare account-wide quota estimates (write token only; separate analytics token required). Not a bill or exact remaining quota.",
+  description: "Inspect optional Cloudflare account-wide quota estimates for the SMS host (write token only; separate analytics token required). Not a bill or exact remaining quota.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, openWorldHint: true },
 });
