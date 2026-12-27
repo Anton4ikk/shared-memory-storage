@@ -2,14 +2,14 @@
 
 [Home](../README.md) · [Free-tier costs](cloudflare-costs.md) · [Connect agents](connect-agents.md) · [Automatic updates](cloudflare-updates.md)
 
-**One Cloudflare account, three resources, one HTTPS MCP URL.** You do not need a rented server, Docker, an external database, an extra domain or an embedding API.
+The deployment uses a Worker, D1 database and R2 bucket in one Cloudflare account. No VPS, Docker, external database, custom domain or embedding API is required.
 
 ```text
 Agent -> Worker (/mcp) -> D1: metadata, FTS5 index, inline payloads <= 64 KiB
                       -> R2: larger originals
 ```
 
-All resources belong to your Cloudflare account. The Worker (`cloudflare/src/worker.js`) is JavaScript without runtime package dependencies. It exposes a stateless JSON-RPC endpoint at `POST /mcp`, with Bearer authentication.
+The Worker (`cloudflare/src/worker.js`) is JavaScript without runtime package dependencies. It exposes a stateless JSON-RPC endpoint at `POST /mcp`, with Bearer authentication.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ All resources belong to your Cloudflare account. The Worker (`cloudflare/src/wor
 - [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/download) 24 LTS, npm and OpenSSL. Node 24 also supports the built-in SQLite used by the local Worker tests.
 - A client with custom Streamable HTTP MCP support and Bearer authentication, or the [local stdio adapter](local-stdio-e2e.md).
 
-The service can cost $0/month at personal scale, but Cloudflare does not promise unlimited storage or traffic. R2 requires a billing profile and active usage-based subscription; use Standard, not Infrequent Access. Read [free-tier costs and safety limits](cloudflare-costs.md).
+The service can cost $0/month within the Cloudflare free allowances. R2 requires a billing profile and active usage-based subscription; use Standard, not Infrequent Access. Read [free-tier costs and safety limits](cloudflare-costs.md).
 
 If you already deploy SMS, skip resource creation and first read [safe updates](cloudflare-updates.md). Never point a new installation at someone else's existing database or bucket.
 
@@ -48,14 +48,14 @@ Wrangler is Cloudflare's CLI. When npm asks whether to install Wrangler for this
 
 ## 3. Create D1 and R2 resources
 
-Still in the `cloudflare/` folder, run:
+From `cloudflare/`, run:
 
 ```bash
 npx wrangler d1 create sms-db
 npx wrangler r2 bucket create sms-storage
 ```
 
-Use new names if these already exist in your account. The R2 default is Standard; verify the storage class in the dashboard and leave public bucket access disabled. There is no need to issue an S3 key or make R2 public.
+Choose unused resource names. R2 defaults to Standard; verify the storage class in the dashboard and keep the bucket private. No S3 key is needed.
 
 Wrangler prints a D1 database ID, for example `11111111-2222-3333-4444-555555555555` (an illustrative value only). Copy your real ID. Find it again under **Storage & databases → D1 → sms-db**, or use `npx wrangler d1 list`.
 
@@ -111,7 +111,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Now add your tokens as Worker secrets. Paste the corresponding token when Wrangler prompts; do not put it in source control.
+Add each token as a Worker secret when Wrangler prompts. Do not commit the tokens.
 
 ```bash
 npx wrangler secret put SMS_WRITE_TOKEN
@@ -127,7 +127,7 @@ The required endpoint is the URL printed by Wrangler **plus /mcp**, for example:
 https://sms-mcp.my-subdomain.workers.dev/mcp
 ```
 
-A browser tab visiting this address with GET will return 405: this is an MCP POST endpoint, not a website or a public file browser.
+A browser GET request returns 405. Use an MCP client or send JSON-RPC requests via POST.
 
 ## 7. Check that the endpoint works
 
@@ -171,7 +171,7 @@ For a real handoff test, see [connect agents](connect-agents.md). Run that test 
 - See [client-specific options and caveats](connect-agents.md); keep tokens in the client's own secrets configuration, not the conversation.
 - Check **Workers & Pages → your Worker → Metrics**, **D1 → your database → Metrics** and **R2 → Overview** regularly, and configure available usage and billing notifications. See [costs and quotas](cloudflare-costs.md).
 
-You are done. No repository connection is required to run the service. If you want automatic code deployment when your own GitHub main branch changes, follow [automatic updates](cloudflare-updates.md).
+GitHub integration is optional. To deploy changes from your own main branch automatically, follow [automatic updates](cloudflare-updates.md).
 
 ## Configuration reference
 

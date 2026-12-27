@@ -10,7 +10,7 @@ chmod 600 .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-Generate a token (use any trusted password generator if Python isn't installed on the Docker host). Set it as `SMS_WRITE_TOKEN` in `.env`. To enable read-only clients, generate a different token for `SMS_READ_TOKEN`.
+Put the generated token in `.env` as `SMS_WRITE_TOKEN`. If Python is unavailable, use another trusted random password generator. For read-only clients, generate a separate `SMS_READ_TOKEN`.
 
 ```sh
 docker compose up --build -d

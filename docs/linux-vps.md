@@ -1,6 +1,6 @@
 # Linux VPS with an HTTPS reverse proxy
 
-This is the default deployment for remote clients: one Linux VPS, one public HTTPS endpoint, no Worker, tunnel, or separate database server.
+A single-server alternative to Cloudflare Workers. Caddy exposes an HTTPS MCP endpoint; SMS and SQLite run on the VPS.
 
 ```text
 Agent → https://sms.example.com/mcp → Caddy on VPS → 127.0.0.1:8000 → SMS → SQLite on VPS disk
@@ -29,4 +29,4 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://sms.example.com/mcp
 
 Expect `401`. Then confirm an authenticated MCP client can list tools. Use a second client to test `put` → `search` → `get`. [Plan backups](configuration.md#data-and-backups) before storing anything important.
 
-Don't want inbound web ports on the VPS? Use the [Cloudflare Tunnel path](cloudflare.md).
+To keep inbound web ports closed, use [Cloudflare Tunnel](cloudflare.md).

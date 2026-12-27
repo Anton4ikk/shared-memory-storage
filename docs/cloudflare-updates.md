@@ -2,9 +2,9 @@
 
 [Home](../README.md) · [Initial deployment](cloudflare-worker.md) · [Free-tier costs](cloudflare-costs.md)
 
-Want new SMS features without manually redeploying each time? Cloudflare Workers Builds can watch **your own repository's main branch** and deploy it each time it changes. It is optional and fits the [Free build allowance](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/) for small projects.
+Cloudflare Workers Builds can deploy changes to your repository's main branch automatically. The integration is optional and can fit the [Free build allowance](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/) for small projects.
 
-You decide whether to take a new upstream version. There is no SMS-operated update server or agent that has access to your Cloudflare credentials. Cloudflare sees your selected Git repository and deploys the code into your own account.
+Upstream updates are opt-in. Cloudflare accesses the selected Git repository and deploys to your account; SMS has no update server or access to your Cloudflare credentials.
 
 ## 1. Prepare your own repository
 
@@ -48,7 +48,7 @@ Cloudflare manages the build and deployment settings in your account; the Wrangl
 
 Watch the upstream GitHub repository for releases or other desired activity using its **Watch** menu. If upstream changes main, that change does **not** automatically enter your fork. Cloudflare watches the branch you connected, not its upstream counterpart.
 
-A simple safe update workflow:
+To update a fork:
 
 1. Fetch upstream changes into a local branch or create an update PR in your fork.
 2. Review code and schema changes first; never discard your deployment-specific Wrangler configuration in a sync.
@@ -56,7 +56,7 @@ A simple safe update workflow:
 4. Merge the reviewed update into your fork's main. Cloudflare Builds then automatically tests and deploys the update.
 5. Check the active deployment and tools. Your database and bucket stay the same if their bindings were preserved.
 
-If you own the source repository and connect its main branch directly with valid production bindings, any push to that branch triggers the configured build/deploy. A scheduled upstream-sync workflow could automate fetching changes, but is not included in SMS; if you add one, prefer opening an update PR rather than blindly executing upstream code against your data.
+If you own the source repository and connect its main branch directly with valid production bindings, any push to that branch triggers the configured build/deploy. A scheduled upstream-sync workflow could automate fetching changes, but is not included in SMS; if you add one, prefer opening an update PR rather than deploying unreviewed upstream code.
 
 ## 4. Automatic database migrations
 
@@ -71,11 +71,11 @@ After automatic deployment, run the [endpoint checks](cloudflare-worker.md#7-che
 ## 5. Backup and rollback
 
 - Before a data-changing release, pause writers and record the D1 [Time Travel bookmark](https://developers.cloudflare.com/d1/reference/time-travel/) (Free retention currently seven days). Restoring it overwrites the database and does not restore any R2 object.
-- For durable backups, retain all D1 metadata, payloads and index data plus the corresponding private R2 objects. Cloudflare's ordinary [D1 SQL export](https://developers.cloudflare.com/d1/best-practices/import-export-data/) does not support databases with virtual tables, including FTS5. **Do not drop the production search index to obtain an export**; it may contain original extracted text not stored elsewhere. A complete logical backup must separately capture the searchable data as well as the item rows and R2 bytes/keys, and be restored and tested on a disposable deployment. SMS does not yet include a full cloud backup utility. D1 Time Travel alone is not a permanent or cross-service backup.
+- For durable backups, retain all D1 metadata, payloads and index data plus the corresponding private R2 objects. Cloudflare's ordinary [D1 SQL export](https://developers.cloudflare.com/d1/best-practices/import-export-data/) does not support databases with virtual tables such as FTS5. Wrangler 4.159.0+ supports export to an offline SQLite CLI archive: `wrangler d1 export <database-name> --remote --output sms-d1.sql --compatibility sqlite3_cli_only`. [Cloudflare's announcement](https://developers.cloudflare.com/changelog/post/2026-11-12-d1-export-virtual-tables/) notes that this format cannot be imported directly into D1. Preserve R2 separately; the archive alone is not a tested restore procedure. **Do not drop the production search index to obtain an export**; it may contain original extracted text not stored elsewhere. A complete logical backup must separately capture the searchable data as well as the item rows and R2 bytes/keys, and be restored and tested on a disposable deployment. SMS does not yet include a full cloud backup utility. D1 Time Travel alone is not a permanent or cross-service backup.
 - Protect your backups and encryption key. Loss of the key makes encrypted entries unrecoverable.
-- For code regressions, pause automatic deployments in the dashboard and select a previous compatible Worker version using [Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/). Worker rollback does not roll back D1 or R2; after delta encoding is used, do not roll back to versions before 0.6.0 even for reads: they cannot reconstruct compact revisions. Roll forward to a compatible version or restore a tested complete backup.
+- For code regressions, pause automatic deployments in the dashboard and select a previous compatible Worker version using [Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/). Worker rollback does not roll back D1 or R2; do not roll back to a Worker before 0.7.0 against a v4 database or before 0.6.0 after compact revisions have been written. Roll forward to a compatible version or restore a tested complete backup.
 - For a bad data migration, first reconcile D1 and R2 before attempting a restore. [Storage Manager](storage-manager.md) deletes R2 originals after atomically detaching D1 metadata, so a D1-only rollback cannot resurrect those R2 objects. Preserve deletion receipts and pending cleanup state in complete backups. Keep the existing database and bucket until recovery is verified.
 
-You can disconnect the Git integration at any time and continue deploying manually with Wrangler. Disconnecting builds does not move your data or remove the Worker. Keep your Cloudflare account, local configuration and export strategy under your control.
+Disconnect the Git integration if you prefer manual Wrangler deployments. This leaves the Worker and its data in place.
 
 [Back to deployment](cloudflare-worker.md)

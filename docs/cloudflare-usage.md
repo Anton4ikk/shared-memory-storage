@@ -2,14 +2,10 @@
 
 [Home](../README.md) · [Costs](cloudflare-costs.md) · [Deployment](cloudflare-worker.md)
 
-`stats` always works without any Cloudflare management API credentials in the
-Worker. It reports this store's tracked payload totals, including revisions,
-and the observed physical size of the bound D1 database (`d1_database_bytes`
-from D1's result metadata, or null if unavailable). These are not account-wide
-provider usage or billing metrics.
+`stats` requires no Cloudflare management API credentials. It reports tracked payload totals (including revisions), the tool catalogue metadata, and the bound database's physical size (`d1_database_bytes` from D1 result metadata, or null if unavailable). These values are specific to this store, not account-wide billing metrics.
 
 The optional `usage({})` tool reads aggregate Cloudflare Analytics for the
-configured account. It is intentionally restricted to the SMS **write token**:
+configured account. It requires the SMS **write token**:
 every holder of that token can view usage for unrelated projects in that
 account when the feature is configured. Do not enable it for a workspace
 shared with untrusted writers. Read-only token holders cannot invoke it.
@@ -62,13 +58,12 @@ have arrived. Cloudflare plan entitlements may also differ.
   allowance, and current inventory are not inferred from these analytics.
 
 All limits are decimal provider bytes/GB; SMS's MiB/GiB payload caps are separate.
-No prices, spend, or exact remaining quota are claimed. For the actual bill,
+These metrics do not report prices, spending or exact remaining quota. For the actual bill,
 check [Cloudflare Billable Usage](https://developers.cloudflare.com/billing/manage/billable-usage/)
 and configure budget alerts. The feature makes at most five bounded HTTPS
 requests on a cold query, no background polling. It sends fixed aggregate
 queries with account ID and timestamps only, never note text, names, IDs,
-payloads, search terms, or arbitrary GraphQL supplied by clients. No external
-SMS service or extra database is needed. It works through the local stdio
+payloads, search terms, or arbitrary GraphQL supplied by clients. It needs no extra database or SMS service. It works through the local stdio
 client with a Cloudflare backend, including E2E mode; Python/SQLite does not
 have Cloudflare analytics.
 

@@ -6,23 +6,23 @@
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-limits)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-**One memory for your AI agents. Yours to keep. $0/month to host within Cloudflare's free allowances.**
+**Shared memory for AI agents, self-hosted for $0/month within Cloudflare's free allowances.**
 
-Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give their MCP-compatible clients a shared memory where one saves a decision, another retrieves the original file, and the next continues the work. No shared chat, single model provider, or extra memory subscription required.
+Shared Memory Storage (SMS) is an MCP server for notes, files and project handoffs. Compatible GPT, Claude, Grok and Gemini clients can read and write the same store without sharing a chat or subscribing to another memory service.
 
 [**Deploy on Cloudflare →**](docs/cloudflare-worker.md) · [Connect your agents](docs/connect-agents.md) · [Compare hosting options](INSTALL.md)
 
-## Why Shared Memory MCP?
+## Features
 
-- **Free personal cloud memory.** Run it on Cloudflare Workers Free with D1 and R2 Standard free usage. No VPS, Docker host, paid database, or custom domain required. Check [allowances and billing](docs/cloudflare-costs.md): R2 activation needs a billing profile and overages can cost money.
-- **SMS-aware tool discovery.** Tool descriptions and MCP server instructions distinguish SMS (“общая память”) from a model’s private memory. A compatible host can use this guidance; [set a host instruction](docs/connect-agents.md#make-agents-recognize-shared-memory) if needed.
-- **No model lock-in.** Connect any client that supports stateless Streamable HTTP MCP and a fixed Bearer credential, or use the local stdio adapter. Switch the model without moving your shared notes.
-- **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
-- **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
-- **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Correct a shared record without losing previous versions; compact deltas avoid duplicating near-identical originals: [versioned edits and history](docs/edit-history.md).
-- **Conversation Handoff.** Continue a project in another agent using a compact summary (up to 4 KiB), caller-declared author, dates and version history. [Handoff guide](docs/conversation-handoff.md).
-- **Storage Manager.** Find the entries that occupy the most retained payload space and explicitly delete one entry and all of its revisions when needed. [Storage guide](docs/storage-manager.md).
-- **Optional local encryption and read-only access.** Independent read/write credentials; the local stdio client offers end-to-end encryption for entries shared between trusted local agents using the same key.
+- **Cloudflare deployment:** Workers Free, D1 and R2 Standard require no VPS or custom domain. R2 requires billing details and may incur overage charges. See [allowances and billing](docs/cloudflare-costs.md).
+- **Tool discovery:** MCP descriptions distinguish SMS ("общая память") from a model's private memory. The [local adapter detects catalogue changes](docs/smart-tool-refresh.md); some hosts also need an [explicit instruction](docs/connect-agents.md#make-agents-recognize-shared-memory).
+- **Client compatibility:** stateless Streamable HTTP with a fixed Bearer token, or the local stdio adapter.
+- **Self-hosted storage:** everything runs in your account. No SMS-operated backend, central account, telemetry service or embedding API.
+- **Automatic deployment:** optional Cloudflare Builds integration for your repository's main branch. Compatible D1 migrations apply on the next authenticated storage call. [Setup](docs/cloudflare-updates.md).
+- **Files and notes:** keep original bytes and [version history](docs/edit-history.md), with compact deltas for small changes.
+- **Conversation handoff:** transfer project state (up to 4 KiB) with a caller-declared author, dates and version history. [Handoff guide](docs/conversation-handoff.md).
+- **Storage management:** list entries by retained payload bytes and delete an individually approved entry with its revisions. [Storage guide](docs/storage-manager.md).
+- **Access control:** separate read/write tokens and optional end-to-end encryption between trusted local agents using the same key.
 
 Model subscriptions and API usage are separate. Not every consumer chatbot accepts arbitrary MCP servers or fixed Bearer tokens. See [client requirements](docs/connect-agents.md) before configuring an agent.
 
@@ -65,11 +65,11 @@ flowchart TB
     class D1,R2 storage;
 ```
 
-Tool selection is a client-side behavior, not an extra proxy or AI service. Each agent connects directly to the same endpoint; a host that ignores MCP guidance may still need a user instruction.
+The tool selection step happens in the client. Each client connects to the same MCP endpoint; no extra AI service is involved.
 
 D1 holds metadata, keyword search and payloads up to 64 KiB by default. Larger originals use R2, with a default 1 MiB per-entry limit. No file is sent to a separate SMS backend.
 
-Hosting in your Cloudflare account means that you own and control the resources, not that only you can ever see the data. Cloudflare processes plaintext entries, and any authorized agent/model may read and process the contents it retrieves. If you need the storage provider not to see original contents, use the [local encrypted mode](docs/local-stdio-e2e.md); direct cloud agents cannot decrypt those entries.
+Cloudflare processes plaintext entries. Authorized clients and their model providers can process retrieved data too. Use [local encryption](docs/local-stdio-e2e.md) if the storage provider must not see the original contents; direct cloud clients cannot decrypt these entries.
 
 ## How it works
 
@@ -90,7 +90,7 @@ See [Conversation Handoff](docs/conversation-handoff.md) and [Storage Manager](d
 | `edit` | Replace an entry without losing its previous versions. |
 | `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
-| `stats` | Cloudflare Worker: inspect payload totals, observed physical D1 size and configured safety caps. |
+| `stats` | Cloudflare Worker: inspect payload totals, observed D1 size, configured caps and tool catalogue metadata. |
 | `usage` | Optional owner-access Cloudflare account-wide usage estimates; requires an independent read-only analytics token. [Setup](docs/cloudflare-usage.md) |
 | `sms_handoff` | Save compact conversation state across agents, with author, dates and history (plaintext). |
 | `sms_resume` | Read the latest state of a project and continue (plaintext). [Conversation Handoff](docs/conversation-handoff.md) |
@@ -99,21 +99,21 @@ See [Conversation Handoff](docs/conversation-handoff.md) and [Storage Manager](d
 
 See the [tool reference](docs/tools.md) for all supported tools and limits.
 
-## Choose where your memory lives
+## Deployment options
 
-| Mode | Storage | Why choose it |
+| Mode | Storage | Notes |
 | --- | --- | --- |
-| [**Cloudflare Workers (recommended)**](docs/cloudflare-worker.md) | D1 + R2 in your account | Your free-tier serverless HTTPS endpoint; no server maintenance. |
-| [Linux VPS](docs/linux-vps.md) | SQLite in a Docker volume | Everything on one machine you control. |
+| [**Cloudflare Workers (recommended)**](docs/cloudflare-worker.md) | D1 + R2 in your account | Serverless HTTPS endpoint, no VPS. |
+| [Linux VPS](docs/linux-vps.md) | SQLite in a Docker volume | One server. |
 | [Cloudflare Tunnel + VPS](docs/cloudflare.md) | SQLite on your VPS | Public HTTPS without an inbound firewall port. |
-| [Local](docs/local.md) | SQLite on disk | Try it privately on your computer. |
+| [Local](docs/local.md) | SQLite on disk | Local development or personal use. |
 | [Local stdio client (+ E2E)](docs/local-stdio-e2e.md) | Existing Worker or VPS | Local agent bridge and optional client-side encryption. |
 
 All server options expose `/mcp` over Streamable HTTP with Bearer authentication. For public access use HTTPS. The local adapter is an optional client, not another storage service.
 
 ## Quick start
 
-### Cloudflare: start at $0/month
+### Cloudflare
 
 1. Create your own Cloudflare account and enable R2 Standard storage.
 2. Create a D1 database, R2 bucket and Worker using the step-by-step guide.
@@ -162,7 +162,7 @@ Cloudflare usage limits and application payload safeguards are different: see [c
 - [Deploy on Cloudflare Workers, D1 and R2](docs/cloudflare-worker.md)
 - [Cloudflare free-tier costs, limits and safeguards](docs/cloudflare-costs.md)
 - [Automatic Cloudflare deployments and safe updates](docs/cloudflare-updates.md)
-- [Connect your agents](docs/connect-agents.md)
+- [Connect your agents](docs/connect-agents.md) · [Tool catalogue refresh](docs/smart-tool-refresh.md)
 - [Linux VPS](docs/linux-vps.md) · [Cloudflare Tunnel](docs/cloudflare.md) · [Local](docs/local.md)
 - [Local stdio client and E2E encryption](docs/local-stdio-e2e.md)
 - [Editing with durable history](docs/edit-history.md)
@@ -170,7 +170,7 @@ Cloudflare usage limits and application payload safeguards are different: see [c
 - [Tools and limits](docs/tools.md) · [Configuration, security and backups](docs/configuration.md)
 - [Tests and pull-request checks](docs/testing.md)
 
-Found a bug or have an idea? Open an [issue](https://github.com/Anton4ikk/shared-memory-storage/issues).
+Report bugs or feature requests in [issues](https://github.com/Anton4ikk/shared-memory-storage/issues).
 
 ## License
 
