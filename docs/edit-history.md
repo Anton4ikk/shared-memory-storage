@@ -1,6 +1,6 @@
 # Editing without losing the past
 
-Shared Memory Storage lets one agent correct another agent's note without losing the original. Edits are **full replacements with immutable revision history through the MCP API**, not destructive overwrites.
+An MCP edit replaces the current contents and retains the previous revision. The entry ID stays the same.
 
 ## Edit, inspect, restore
 
@@ -11,7 +11,7 @@ Shared Memory Storage lets one agent correct another agent's note without losing
    {"id":"<entry-id>","expected_revision":1,"name":"handoff.md","text":"Updated: rollout validated."}
    ```
 
-   Call **edit**, not put. The result has the same ID and revision 2. A stale revision is rejected, even when two agents edit concurrently; reread, reconcile, then retry with the current revision. Do not retry blindly after a network error: the edit may already have committed.
+   Call `edit`, not `put`. The result has the same ID and revision 2. A stale revision is rejected, even when two agents edit concurrently; reread, reconcile, then retry with the current revision. Do not retry blindly after a network error: the edit may already have committed.
 
 3. Call `history({"id":"<entry-id>","limit":10})`. Each revision has its name, type, size, original creation time, version time and (for archived revisions) replacement time. Pass `next_before_revision` back as `before_revision` for older versions.
 4. Call `get({"id":"<entry-id>","revision":1})` to retrieve revision 1's exact original bytes. To restore it as the latest note, edit the current ID with its current expected revision and the old name, MIME type and payload. Supply your desired `index_text` again for binaries. This creates a new revision and preserves all previous versions, including the version before restoration.
@@ -32,7 +32,7 @@ Text edits reject empty or whitespace-only text and binary edits reject zero byt
 - Worker `stats` counts current items, archived revisions and referenced payload bytes for each binding. `d1_payload_bytes` and `r2_payload_bytes` count physically retained full originals and delta bytes (not expanded logical version sizes); the corresponding `*_history_bytes` fields show the archival portion. The Worker checks configured caps in the D1 write transaction, including concurrent puts and edits. The caps estimate payload only, not actual DB size, FTS/index metadata or orphaned R2 bytes. Histories grow; read scans, index writes, encrypted history fetches and staged objects can consume provider quotas. Check actual provider usage in the dashboard. The SQLite backend retains history on disk and does not provide Worker-specific quotas or stats.
 - [Local E2E encryption](local-stdio-e2e.md) keeps old and new contents encrypted; the same key is required to retrieve a historical original. Encryption mode cannot change through edit. Avoid key loss and understand that old ciphertext remains retained after corrections.
 - History is append-only during edit, not a tamper-proof external audit log: the infrastructure owner with direct DB/bucket access can alter or delete data, and a holder of the write token can edit or explicitly delete entries and all their revisions; the confirmation argument is a guardrail, not an independent authorization credential. Keep backups. With shared write tokens you do not have per-agent attribution.
-- Rolling back an application version does not roll back storage. Ordered schema version markers guard older Worker releases on cold start. **Do not roll back to Worker <0.6.0 or an older Python server after writing compact revisions**: they cannot reconstruct the new encoded history. Retain the additive schema/backups and roll forward.
+- Rolling back an application version does not roll back storage. Ordered schema version markers guard older Worker releases on cold start. Do not downgrade to a Worker before 0.7.0 against a v4 database, or before 0.6.0 (or an older Python server) after compact revisions have been written; older code may reject the schema or fail to reconstruct history. Retain the additive schema/backups and roll forward.
 
 ## Tests
 
@@ -41,7 +41,7 @@ Text edits reject empty or whitespace-only text and binary edits reject zero byt
 
 ## Compact histories (0.6.0)
 
-The same MCP methods return exact original bytes, regardless of the internal representation. Compaction never deletes a note or revision.
+MCP methods return the same original bytes whether a revision uses a snapshot or a delta. Compaction retains all revisions.
 
 - Inline D1 entries (up to 64 KiB for compaction) and SQLite entries use reverse byte deltas with an eight-revision checkpoint interval; the current bytes are full. A historical read applies at most seven deltas from a newer full checkpoint, or from the current revision.
 - R2 entries use forward byte deltas in D1 when a replacement up to 1 MiB differs only modestly from its predecessor. Compaction never deletes the previous R2 object. The newest logical version may itself be a delta; `get` always returns decoded original bytes. Every fourth edit creates a full R2 checkpoint, so a read needs at most one R2 fetch and three patches. If a patch is not smaller, exceeds 64 KiB, or D1 payload capacity is exhausted, use a full R2 snapshot. Transitions between storage types use full snapshots.

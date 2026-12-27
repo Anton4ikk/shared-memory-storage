@@ -1,6 +1,6 @@
 # Install Shared Memory MCP
 
-**First time? Start with [Cloudflare Workers + D1 + R2](docs/cloudflare-worker.md).** It requires no server, custom domain, or paid Workers plan. Personal usage can stay at $0/month when all applicable free allowances are respected. R2 requires activation with billing details; [understand the limits and overages](docs/cloudflare-costs.md) before enabling it.
+The recommended hosted setup is [Cloudflare Workers + D1 + R2](docs/cloudflare-worker.md). No VPS, custom domain or paid Workers plan is required. Usage within the free allowances costs $0/month. R2 requires billing details; check the [limits and overage charges](docs/cloudflare-costs.md) before activating it.
 
 | Path | Endpoint | Where data lives |
 | --- | --- | --- |

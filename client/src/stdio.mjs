@@ -1,12 +1,14 @@
 #!/usr/bin/env node
+import { catalogueHash } from "./catalogue.mjs";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { SharedMemoryProxy, TOOLS } from "./proxy.mjs";
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2025-11-25"]);
 const SERVER_INFO = {
   name: "Shared Memory Storage (SMS; local stdio)",
-  version: "0.5.0",
+  version: "0.6.0",
 };
 
 const BASE_INSTRUCTIONS =
@@ -44,15 +46,13 @@ export function createJsonRpcHandler(proxy) {
 
     if (method === "initialize") {
       const clientVersion =
-        typeof params?.protocolVersion === "string" && params.protocolVersion.length > 0
-          ? params.protocolVersion
-          : DEFAULT_PROTOCOL_VERSION;
+        SUPPORTED_PROTOCOL_VERSIONS.has(params?.protocolVersion) ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION;
       return {
         jsonrpc: "2.0",
         id: id ?? null,
         result: {
           protocolVersion: clientVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: SERVER_INFO,
           instructions: buildInstructions(proxy.mode),
         },
@@ -71,7 +71,7 @@ export function createJsonRpcHandler(proxy) {
       return {
         jsonrpc: "2.0",
         id: id ?? null,
-        result: { tools: proxy.mode === "e2e" ? TOOLS.filter(tool => !["sms_handoff","sms_resume"].includes(tool.name)) : TOOLS },
+        result: { tools: proxy.catalogue ?? (proxy.mode === "e2e" ? TOOLS.filter(tool => !["sms_handoff","sms_resume"].includes(tool.name)) : TOOLS) },
       };
     }
 
@@ -107,12 +107,34 @@ export function createJsonRpcHandler(proxy) {
   };
 }
 
-export function serveStdio({ proxy, input = process.stdin, output = process.stdout, error = process.stderr }) {
+export function serveStdio({ proxy, input = process.stdin, output = process.stdout, error = process.stderr, timeoutMs = 5000, now = Date.now }) {
   const handleMessage = createJsonRpcHandler(proxy);
-  const rl = readline.createInterface({
-    input,
-    crlfDelay: Infinity,
-  });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  let ready = false, listed = false, closed = false, reuseListUntil = 0;
+  let controller;
+  const refresh = async ({notify = false} = {}) => {
+    if (closed || !proxy.discoverTools) return;
+    controller = new AbortController();
+    const timeout = setTimeout(() => controller?.abort(), timeoutMs);
+    try {
+      const tools = await proxy.discoverTools(controller.signal);
+      const changed = await catalogueHash(tools) !== await catalogueHash(proxy.catalogue);
+      if (!closed && changed) {
+        proxy.catalogue = tools;
+        if (notify && ready && listed) {
+          output.write(JSON.stringify({
+            jsonrpc: "2.0", method: "notifications/tools/list_changed",
+          }) + "\n");
+          reuseListUntil = now() + 5000;
+        }
+      }
+    } catch {
+      if (!closed) error.write("[sms-stdio] tool catalogue refresh failed; retaining previous catalogue\n");
+    } finally {
+      clearTimeout(timeout);
+      controller = undefined;
+    }
+  };
 
   // Serialize line handling to preserve JSON-RPC ordering
   let queue = Promise.resolve();
@@ -139,9 +161,22 @@ export function serveStdio({ proxy, input = process.stdin, output = process.stdo
       }
 
       try {
+        if (parsed?.method === "notifications/initialized") ready = true;
+        if (parsed?.method === "tools/list") {
+          if (!reuseListUntil || now() > reuseListUntil) await refresh();
+          reuseListUntil = 0;
+        } else if (parsed?.method === "tools/call") {
+          reuseListUntil = 0;
+        }
+        const before = proxy.remote?.observedSequence;
         const response = await handleMessage(parsed);
-        if (response !== null) {
-          output.write(JSON.stringify(response) + "\n");
+        if (parsed?.method === "tools/list") listed = true;
+        if (response !== null) output.write(JSON.stringify(response) + "\n");
+        // Use the header from a completed actual RPC, even a tool error. A
+        // locally rejected request cannot trigger refresh. Never replay a call.
+        if (parsed?.method === "tools/call" && proxy.remote?.observedSequence !== before &&
+            proxy.remote.observedHash && proxy.remote.observedHash !== proxy.remote.remoteCatalogueHash) {
+          await refresh({notify: true});
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -161,6 +196,8 @@ export function serveStdio({ proxy, input = process.stdin, output = process.stdo
     rl,
     done: new Promise((resolve) => {
       rl.on("close", () => {
+        closed = true;
+        controller?.abort();
         queue.then(resolve, resolve);
       });
     }),
