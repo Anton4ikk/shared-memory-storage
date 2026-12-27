@@ -9,7 +9,7 @@ export class RemoteMcpClient {
     this.sessionId = null;
   }
 
-  async rpc(method, params = {}) {
+  async rpc(method, params = {}, { signal } = {}) {
     const id = this.nextId++;
     const headers = {
       "content-type": "application/json",
@@ -23,6 +23,7 @@ export class RemoteMcpClient {
     const response = await this.fetchImpl(this.url, {
       method: "POST",
       headers,
+      signal,
       body: JSON.stringify({
         jsonrpc: "2.0",
         id,
@@ -58,13 +59,35 @@ export class RemoteMcpClient {
       payload = await response.json();
     }
 
-    if (!payload || typeof payload !== "object") {
+    if (!payload || typeof payload !== "object" || payload.id !== id) {
       throw new Error("Remote MCP server returned an invalid JSON-RPC response.");
     }
     if (payload.error) {
       throw new Error(payload.error.message || `Remote RPC error ${payload.error.code}`);
     }
     return payload.result;
+  }
+
+  async listTools({ signal } = {}) {
+    const tools = [], names = new Set(), cursors = new Set();
+    let cursor;
+    for (let page = 0; page < 16; page++) {
+      const result = await this.rpc("tools/list", cursor ? { cursor } : {}, { signal });
+      if (!Array.isArray(result?.tools)) throw new Error("Invalid remote tool catalogue.");
+      for (const tool of result.tools) {
+        if (!tool || typeof tool.name !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(tool.name) ||
+            !tool.inputSchema || tool.inputSchema.type !== "object" || names.has(tool.name) || tools.length >= 256) {
+          throw new Error("Invalid remote tool catalogue.");
+        }
+        names.add(tool.name);
+        tools.push(tool);
+      }
+      if (!result.nextCursor) return tools;
+      if (typeof result.nextCursor !== "string" || cursors.has(result.nextCursor)) throw new Error("Invalid catalogue pagination.");
+      cursor = result.nextCursor;
+      cursors.add(cursor);
+    }
+    throw new Error("Too many catalogue pages.");
   }
 
   async initialize(protocolVersion = DEFAULT_PROTOCOL_VERSION) {

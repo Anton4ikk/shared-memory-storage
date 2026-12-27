@@ -1,3 +1,4 @@
+import { catalogueHash } from "./catalogue.mjs";
 import {
   E2E_MEDIA_TYPE,
   MAX_INDEX_CHARS,
@@ -142,7 +143,7 @@ export const TOOLS = [
   {
     name: "stats",
     description:
-      "Return SMS storage counts, D1 and R2 payload sizes, observed D1 database size, and configured storage limits.",
+      "Return SMS storage counts, D1 and R2 payload sizes, observed D1 database size, configured storage limits, and current tool catalogue version, hash and names. If the names differ from your cached tools, refresh the MCP connection.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -301,6 +302,7 @@ export class SharedMemoryProxy {
     this.mode = mode;
     this.keys = keys || null;
     this.remote = new RemoteMcpClient({ url, token, fetchImpl });
+    this.catalogue = mode === "e2e" ? TOOLS.filter(t => !["sms_handoff", "sms_resume"].includes(t.name)) : TOOLS;
 
     if (this.mode === "e2e" && (!this.keys?.encKey || !this.keys?.idxKey)) {
       throw new Error("E2E mode requires valid derived encryption and index keys.");
@@ -312,11 +314,32 @@ export class SharedMemoryProxy {
     return new SharedMemoryProxy({ ...config, fetchImpl });
   }
 
+  async discoverTools(signal) {
+    const remoteTools = await this.remote.listTools({ signal });
+    if (this.mode === "e2e") {
+      // Only local implementations may handle encrypted inputs. Never copy a
+      // remote schema that could route plaintext through a new argument.
+      return this.catalogueForE2e(remoteTools);
+    }
+    // Preserve remote schemas and annotations. The local delete guard still
+    // applies, and the host must authorize writes even for new tools.
+    return remoteTools.map(tool => tool.name === "delete"
+      ? { ...tool, annotations: { ...tool.annotations, readOnlyHint: false, destructiveHint: true } }
+      : tool);
+  }
+
+  catalogueForE2e(remoteTools) {
+    const names = new Set(remoteTools.map(tool => tool.name));
+    return TOOLS.filter(tool => names.has(tool.name) && !["sms_handoff", "sms_resume"].includes(tool.name));
+  }
+
   async callTool(name, args = {}) {
     if (typeof args !== "object" || args === null || Array.isArray(args)) {
       throw new Error("Tool arguments must be an object.");
     }
 
+    if (this.mode === "e2e" && ["sms_handoff", "sms_resume"].includes(name)) throw new Error("Conversation handoff is not supported in E2E mode. Use encrypted put/edit/search instead.");
+    if (!this.catalogue.some(tool => tool.name === name)) throw new Error(`Unknown or unavailable tool: ${String(name)}`);
     switch (name) {
       case "put":
         return this.put(args);
@@ -346,6 +369,7 @@ export class SharedMemoryProxy {
         if (this.mode === "e2e") throw new Error("Conversation handoff is not supported in E2E mode. Use encrypted put/edit/search instead.");
         return this.remote.callTool(name,args);
       default:
+        if (this.mode === "plaintext") return this.remote.callTool(name, args);
         throw new Error(`Unknown tool: ${String(name)}`);
     }
   }
@@ -628,6 +652,7 @@ export class SharedMemoryProxy {
   }
 
   async stats() {
-    return this.remote.callTool("stats", {});
+    const remote = await this.remote.callTool("stats", {});
+    return { ...remote, adapter_mode: this.mode, adapter_toolset_hash: await catalogueHash(this.catalogue), adapter_tool_names: this.catalogue.map(t=>t.name).sort() };
   }
 }
