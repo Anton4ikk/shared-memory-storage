@@ -41,3 +41,5 @@ To update, pass the whole revised compact state to `sms_handoff` with the return
 Refresh MCP tools after deploying the release. Both the Cloudflare Worker and Python SQLite backend implement the new tools; the updated plaintext local stdio adapter forwards them. **The E2E adapter does not implement conversation handoffs**: these tools are hidden and direct calls are rejected before reaching the network. To share encrypted handoff notes, use the existing E2E `put` / `edit` / `search` / `get` workflow instead; do not silently downgrade encryption.
 
 The MCP protocol does not guarantee that agents automatically summarize or resume a conversation. Ask for the tool explicitly if needed. No automatic chat harvesting, implicit handoff writes, or model-provider integration is required.
+
+To remove a handoff, use [Storage Manager](storage-manager.md) after explicitly confirming its current ID and revision. This removes its whole history, but never deletes separately stored referenced files. Recreating the same project starts a new ID at revision 1.

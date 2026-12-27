@@ -20,6 +20,8 @@ Your GPT, Claude, Grok and Gemini agents don't have to start from scratch. Give 
 - **Keep your own data.** Your Worker, your database, your bucket, your secrets. No project-operated SaaS, central SMS account, telemetry service, or external embedding API. You decide which agents receive access.
 - **Automatic updates if you want them.** Authorize Cloudflare Builds for your own repository, then deploy changes automatically when its main branch updates. Compatible D1 schema migrations run automatically on the next authenticated storage call. [Here's how to stay up to date](docs/cloudflare-updates.md).
 - **Save originals, not just summaries.** Keep handoff notes, bug evidence, decisions, small files and source excerpts. Correct a shared record without losing previous versions; compact deltas avoid duplicating near-identical originals: [versioned edits and history](docs/edit-history.md).
+- **Conversation Handoff.** Continue a project in another agent using a compact summary (up to 4 KiB), caller-declared author, dates and version history. [Handoff guide](docs/conversation-handoff.md).
+- **Storage Manager.** Find the entries that occupy the most retained payload space and explicitly delete one entry and all of its revisions when needed. [Storage guide](docs/storage-manager.md).
 - **Optional local encryption and read-only access.** Independent read/write credentials; the local stdio client offers end-to-end encryption for entries shared between trusted local agents using the same key.
 
 Model subscriptions and API usage are separate. Not every consumer chatbot accepts arbitrary MCP servers or fixed Bearer tokens. See [client requirements](docs/connect-agents.md) before configuring an agent.
@@ -45,15 +47,21 @@ flowchart TB
     DISCOVERY -->|"Authenticated HTTPS /mcp"| WORKER
     subgraph CLOUD["Your Cloudflare account"]
         direction TB
-        WORKER["SMS Worker<br/>Auth · search · handoff · versioned edits"]
-        WORKER --> D1[("D1<br/>Notes · handoffs · search index<br/>Metadata · compact history")]
-        WORKER --> R2[("R2<br/>Larger originals<br/>History checkpoints")]
+        WORKER["SMS Worker<br/>Authenticated MCP endpoint"]
+        WORKER --> MEMORY["Memory<br/>Search · versioned notes"]
+        WORKER --> HANDOFF["Conversation Handoff<br/>Project state · author · date"]
+        WORKER --> MANAGER["Storage Manager<br/>Top entries · confirmed deletion"]
+        MEMORY --> D1[("D1<br/>Notes · handoffs · search index<br/>Metadata · compact history · deletion queue")]
+        MEMORY --> R2[("R2<br/>Larger originals<br/>History checkpoints")]
+        HANDOFF --> D1
+        MANAGER --> D1
+        MANAGER -->|"Queued cleanup"| R2
     end
     classDef agent fill:#164e63,stroke:#22d3ee,color:#fff;
     classDef server fill:#1e40af,stroke:#60a5fa,color:#fff;
     classDef storage fill:#065f46,stroke:#34d399,color:#fff;
     class GPT,CLAUDE,GROK,GEMINI agent;
-    class DISCOVERY,WORKER server;
+    class DISCOVERY,WORKER,MEMORY,HANDOFF,MANAGER server;
     class D1,R2 storage;
 ```
 
@@ -65,9 +73,12 @@ Hosting in your Cloudflare account means that you own and control the resources,
 
 ## How it works
 
-1. Ask Claude to save a compact [conversation handoff](docs/conversation-handoff.md) to SMS for the project `checkout-regression`: goals, results, open questions, next steps and references.
-2. In a separate Codex session, ask it to resume `checkout-regression` from SMS.
-3. Codex reads the latest handoff, retrieves relevant referenced files, and continues with your authorization. Your next agent can do the same, even days later. The original conversation does not need to be copied.
+1. Ask Claude to save a compact SMS conversation handoff for the project `checkout`: goal, decisions, results, open questions, next steps and references.
+2. Open Codex or a different compatible agent and ask it to resume `checkout` from SMS.
+3. It reads the latest state, retrieves referenced originals when needed, and continues. Save new state only when it changes, and act on retrieved contents only under the user’s authorization.
+4. Check `top` to see which entries retain the most data; permanently delete only an individually confirmed ID and revision.
+
+See [Conversation Handoff](docs/conversation-handoff.md) and [Storage Manager](docs/storage-manager.md).
 
 ### Core tools
 
@@ -80,9 +91,11 @@ Hosting in your Cloudflare account means that you own and control the resources,
 | `history` | Browse the complete revision history. |
 | `list` | Cloudflare Worker: browse entries without downloading contents. |
 | `stats` | Cloudflare Worker: inspect payload totals, observed physical D1 size and configured safety caps. |
-| `sms_handoff` | Save compact project context with author, dates and version history (plaintext). |
-| `sms_resume` | Retrieve the latest conversation handoff by project key (plaintext). |
 | `usage` | Optional owner-access Cloudflare account-wide usage estimates; requires an independent read-only analytics token. [Setup](docs/cloudflare-usage.md) |
+| `sms_handoff` | Save compact conversation state across agents, with author, dates and history (plaintext). |
+| `sms_resume` | Read the latest state of a project and continue (plaintext). [Conversation Handoff](docs/conversation-handoff.md) |
+| `top` | Find the ten heaviest entries including retained history and deltas. |
+| `delete` | Explicitly delete one entry and its full history. [Storage Manager](docs/storage-manager.md) |
 
 See the [tool reference](docs/tools.md) for all supported tools and limits.
 
@@ -153,6 +166,7 @@ Cloudflare usage limits and application payload safeguards are different: see [c
 - [Linux VPS](docs/linux-vps.md) · [Cloudflare Tunnel](docs/cloudflare.md) · [Local](docs/local.md)
 - [Local stdio client and E2E encryption](docs/local-stdio-e2e.md)
 - [Editing with durable history](docs/edit-history.md)
+- [Conversation Handoff](docs/conversation-handoff.md) · [Storage Manager](docs/storage-manager.md)
 - [Tools and limits](docs/tools.md) · [Configuration, security and backups](docs/configuration.md)
 - [Tests and pull-request checks](docs/testing.md)
 
