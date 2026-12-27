@@ -834,15 +834,60 @@ test("stdio refresh notices actual catalogue changes, ignores reorder, and refus
     const e2e = SharedMemoryProxy.fromEnv({SMS_URL:mock.url,SMS_TOKEN:mock.token,SMS_E2E_KEY:generateKeyHex()});
     const supported = await e2e.discoverTools(AbortSignal.timeout(1000));
     assert.ok(!supported.some(t=>t.name==="new_tool"||t.name==="sms_handoff"));
+    const beforeE2e = mock.capturedBodies.length;
     await assert.rejects(()=>e2e.callTool("new_tool",{}),/Unknown/);
+    assert.equal(mock.capturedBodies.length,beforeE2e);
     const found = messages.filter(m=>m.method==="notifications/tools/list_changed").length;
     catalog = null; // malformed response: retain last good registry
     await new Promise(resolve=>setTimeout(resolve,70));
     assert.equal(messages.filter(m=>m.method==="notifications/tools/list_changed").length,found);
     assert.ok(proxy.catalogue.some(t=>t.name==="new_tool"));
+    catalog = [...TOOLS,{name:"new_tool",description:"Additional read tool",inputSchema:{type:"object",properties:{query:{type:"string"}},required:["query"]},annotations:{readOnlyHint:true}}];
+    await until(()=>messages.filter(m=>m.method==="notifications/tools/list_changed").length===found+1);
+    assert.deepEqual(proxy.catalogue.find(t=>t.name==="new_tool").inputSchema.required,["query"]);
+    catalog = TOOLS;
+    await until(()=>messages.filter(m=>m.method==="notifications/tools/list_changed").length===found+2);
+    assert.ok(!proxy.catalogue.some(t=>t.name==="new_tool"));
+    const beforeRemove = mock.capturedBodies.length;
+    await assert.rejects(()=>proxy.callTool("new_tool",{}),/Unknown/);
+    assert.equal(mock.capturedBodies.length,beforeRemove);
   } finally {
     input.end();
     await serving.done;
     await mock.close();
   }
+});
+
+test("refresh timeout keeps baseline, prevents overlap, and stops on stdin close", async () => {
+  const { PassThrough } = await import("node:stream");
+  const { serveStdio } = await import("../src/stdio.mjs");
+  const input = new PassThrough(), output = new PassThrough(), error = new PassThrough();
+  output.resume(); error.resume();
+  let active=0, maximum=0, calls=0, aborted=0;
+  const fetchImpl = (_url,{signal}) => new Promise((_resolve,reject) => {
+    calls++; active++; maximum=Math.max(maximum,active);
+    const abort=()=>{active--;aborted++;reject(signal.reason ?? new Error("aborted"));};
+    if (signal.aborted) abort(); else signal.addEventListener("abort",abort,{once:true});
+  });
+  const proxy = SharedMemoryProxy.fromEnv({SMS_URL:"http://127.0.0.1:1/mcp",SMS_TOKEN:"dummy"}, {fetchImpl});
+  const serving=serveStdio({proxy,input,output,error,refreshIntervalMs:10,timeoutMs:40});
+  input.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+  input.write(JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})+"\n");
+  const until=async predicate=>{
+    const end=Date.now()+2000;
+    while(!predicate()){if(Date.now()>end)throw new Error("timeout");await new Promise(r=>setTimeout(r,5));}
+  };
+  try {
+    await until(()=>aborted>=1 && active===1);
+    assert.deepEqual(proxy.catalogue,TOOLS);
+    assert.equal(maximum,1);
+  } finally {
+    input.end();
+    await serving.done;
+  }
+  await until(()=>active===0);
+  assert.equal(aborted,calls);
+  const closedCalls=calls;
+  await new Promise(r=>setTimeout(r,60));
+  assert.equal(calls,closedCalls);
 });
