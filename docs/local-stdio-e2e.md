@@ -56,7 +56,7 @@ Multiple agents can share one Shared Memory deployment at the same time:
 | Local stdio without `SMS_E2E_KEY` | Put, search, get, edit, history | Cannot search or decrypt; can see opaque revision metadata |
 | Local stdio with `SMS_E2E_KEY` | Can read via `get(id)`; never searches or writes plaintext | Full encrypted put/edit, blind-index search, decrypted get/history |
 
-To share encrypted memory across multiple trusted machines or local agents, give each the same `SMS_E2E_KEY`. The adapter refreshes its tool catalogue while running, but E2E mode exposes only tools with built-in local support and never forwards unknown tools. In Cloudflare `stats`, use `adapter_tool_names` and `adapter_toolset_hash` to inspect the local catalogue. Set `SMS_TOOL_REFRESH_INTERVAL_MS=0` to disable periodic checks. See [Smart Tool Refresh](smart-tool-refresh.md).
+To share encrypted memory across multiple trusted machines or local agents, give each the same `SMS_E2E_KEY`. The adapter checks the tool catalogue hash when it makes a normal Worker call, but E2E mode exposes only tools with built-in local support and never forwards unknown tools. In Cloudflare `stats`, use `adapter_tool_names` and `adapter_toolset_hash` to inspect the local catalogue. There is no background polling. See [Smart Tool Refresh](smart-tool-refresh.md).
 
 ---
 

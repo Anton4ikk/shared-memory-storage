@@ -211,10 +211,13 @@ TOOLS.push(...HANDOFF_TOOLS);
 
 TOOLS.push(...managementTools);
 let toolsetHash;
-async function toolsetMetadata() {
-  // Pure computation, cached per isolate; no storage or API calls.
+async function currentToolsetHash() {
+  // Cache only the completed value, never request-specific I/O.
   toolsetHash ??= await catalogueHash(TOOLS);
-  return { toolset_version: SERVER_INFO.version, toolset_hash: toolsetHash, tool_names: TOOLS.map(t => t.name).sort() };
+  return toolsetHash;
+}
+async function toolsetMetadata() {
+  return { toolset_version: SERVER_INFO.version, toolset_hash: await currentToolsetHash(), tool_names: TOOLS.map(t => t.name).sort() };
 }
 
 function parsePositiveInt(value, fallback) {
@@ -1074,6 +1077,101 @@ async function handleToolCall(params, role, env) {
   }
 }
 
+async function authenticatedRpc(request, env, auth) {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+      return jsonResponse({ error: "Request body too large" }, 413);
+    }
+  }
+
+  const rawBody = await request.text();
+  if (textEncoder.encode(rawBody).byteLength > MAX_REQUEST_BODY_BYTES) {
+    return jsonResponse({ error: "Request body too large" }, 413);
+  }
+
+  let message;
+  try {
+    message = JSON.parse(rawBody);
+  } catch {
+    return jsonRpcError(null, -32700, "Parse error", 400);
+  }
+
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    return jsonRpcError(null, -32600, "Invalid Request", 400);
+  }
+
+  const { id, method, params } = message;
+  if (message.jsonrpc !== "2.0" || typeof method !== "string") {
+    return jsonRpcError(id ?? null, -32600, "Invalid Request", 400);
+  }
+
+  if (method === "notifications/initialized" || (id === undefined && method.startsWith("notifications/"))) {
+    return new Response(null, { status: 202 });
+  }
+
+  if (method === "initialize") {
+    const clientVersion =
+      SUPPORTED_PROTOCOL_VERSIONS.has(params?.protocolVersion) ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION;
+    return jsonResponse({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: {
+        protocolVersion: clientVersion,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO,
+        instructions: SERVER_INSTRUCTIONS,
+      },
+    });
+  }
+
+  if (method === "ping") {
+    return jsonResponse({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: {},
+    });
+  }
+
+  if (method === "tools/list") {
+    return jsonResponse({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: { tools: TOOLS },
+    });
+  }
+
+  if (method === "tools/call") {
+    if ((typeof id !== "string" && typeof id !== "number") || !params || typeof params !== "object" || Array.isArray(params)) {
+      return jsonRpcError(id ?? null, -32600, "Invalid Request", 400);
+    }
+    try {
+      const result = await handleToolCall(params, auth.role, env);
+      return jsonResponse({
+        jsonrpc: "2.0",
+        id: id ?? null,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result,
+        },
+      });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      return jsonResponse({
+        jsonrpc: "2.0",
+        id: id ?? null,
+        result: {
+          content: [{ type: "text", text: errorMessage }],
+          isError: true,
+        },
+      });
+    }
+  }
+
+  return jsonRpcError(id ?? null, -32601, `Method not found: ${method}`, 200);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1090,97 +1188,8 @@ export default {
       return auth.errorResponse;
     }
 
-    const contentLengthHeader = request.headers.get("content-length");
-    if (contentLengthHeader) {
-      const contentLength = Number(contentLengthHeader);
-      if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
-        return jsonResponse({ error: "Request body too large" }, 413);
-      }
-    }
-
-    const rawBody = await request.text();
-    if (textEncoder.encode(rawBody).byteLength > MAX_REQUEST_BODY_BYTES) {
-      return jsonResponse({ error: "Request body too large" }, 413);
-    }
-
-    let message;
-    try {
-      message = JSON.parse(rawBody);
-    } catch {
-      return jsonRpcError(null, -32700, "Parse error", 400);
-    }
-
-    if (!message || typeof message !== "object" || Array.isArray(message)) {
-      return jsonRpcError(null, -32600, "Invalid Request", 400);
-    }
-
-    const { id, method, params } = message;
-    if (message.jsonrpc !== "2.0" || typeof method !== "string") {
-      return jsonRpcError(id ?? null, -32600, "Invalid Request", 400);
-    }
-
-    if (method === "notifications/initialized" || (id === undefined && method.startsWith("notifications/"))) {
-      return new Response(null, { status: 202 });
-    }
-
-    if (method === "initialize") {
-      const clientVersion =
-        SUPPORTED_PROTOCOL_VERSIONS.has(params?.protocolVersion) ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION;
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id: id ?? null,
-        result: {
-          protocolVersion: clientVersion,
-          capabilities: { tools: {} },
-          serverInfo: SERVER_INFO,
-          instructions: SERVER_INSTRUCTIONS,
-        },
-      });
-    }
-
-    if (method === "ping") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id: id ?? null,
-        result: {},
-      });
-    }
-
-    if (method === "tools/list") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id: id ?? null,
-        result: { tools: TOOLS },
-      });
-    }
-
-    if (method === "tools/call") {
-      if ((typeof id !== "string" && typeof id !== "number") || !params || typeof params !== "object" || Array.isArray(params)) {
-        return jsonRpcError(id ?? null, -32600, "Invalid Request", 400);
-      }
-      try {
-        const result = await handleToolCall(params, auth.role, env);
-        return jsonResponse({
-          jsonrpc: "2.0",
-          id: id ?? null,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(result) }],
-            structuredContent: result,
-          },
-        });
-      } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        return jsonResponse({
-          jsonrpc: "2.0",
-          id: id ?? null,
-          result: {
-            content: [{ type: "text", text: errorMessage }],
-            isError: true,
-          },
-        });
-      }
-    }
-
-    return jsonRpcError(id ?? null, -32601, `Method not found: ${method}`, 200);
+    const response = await authenticatedRpc(request, env, auth);
+    response.headers.set("X-SMS-Toolset-Hash", await currentToolsetHash());
+    return response;
   },
 };

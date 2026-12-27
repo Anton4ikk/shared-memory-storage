@@ -1,3 +1,4 @@
+import { catalogueHash } from "./catalogue.mjs";
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 
 export class RemoteMcpClient {
@@ -7,6 +8,10 @@ export class RemoteMcpClient {
     this.fetchImpl = fetchImpl;
     this.nextId = 1;
     this.sessionId = null;
+    this.observedHash = null;
+    this.observedSequence = 0;
+    this.remoteCatalogueHash = null;
+    this.lastListHeader = null;
   }
 
   async rpc(method, params = {}, { signal } = {}) {
@@ -32,6 +37,13 @@ export class RemoteMcpClient {
       }),
     });
 
+    const header = response.headers.get("x-sms-toolset-hash");
+    const hash = /^[a-f0-9]{64}$/.test(header ?? "") ? header : null;
+    if (method === "tools/list") this.lastListHeader = hash;
+    else if (response.ok) {
+      this.observedHash = hash;
+      this.observedSequence++;
+    }
     const returnedSession = response.headers.get("mcp-session-id");
     if (returnedSession) {
       this.sessionId = returnedSession;
@@ -70,9 +82,11 @@ export class RemoteMcpClient {
 
   async listTools({ signal } = {}) {
     const tools = [], names = new Set(), cursors = new Set();
-    let cursor;
+    let cursor, advertisedHash;
     for (let page = 0; page < 16; page++) {
       const result = await this.rpc("tools/list", cursor ? { cursor } : {}, { signal });
+      if (page === 0) advertisedHash = this.lastListHeader;
+      else if (advertisedHash !== this.lastListHeader) throw new Error("Remote tool catalogue changed during discovery.");
       if (!Array.isArray(result?.tools)) throw new Error("Invalid remote tool catalogue.");
       for (const tool of result.tools) {
         if (!tool || typeof tool.name !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(tool.name) ||
@@ -82,7 +96,12 @@ export class RemoteMcpClient {
         names.add(tool.name);
         tools.push(tool);
       }
-      if (!result.nextCursor) return tools;
+      if (!result.nextCursor) {
+        const hash = await catalogueHash(tools);
+        if (advertisedHash && advertisedHash !== hash) throw new Error("Remote tool catalogue hash mismatch.");
+        this.remoteCatalogueHash = hash;
+        return tools;
+      }
       if (typeof result.nextCursor !== "string" || cursors.has(result.nextCursor)) throw new Error("Invalid catalogue pagination.");
       cursor = result.nextCursor;
       cursors.add(cursor);

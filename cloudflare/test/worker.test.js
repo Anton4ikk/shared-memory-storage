@@ -546,7 +546,15 @@ test("soft warnings and hard safety caps for D1 and R2 + stats accuracy", async 
     params: { name: "stats", arguments: {} },
   });
   const s = stats.json.result.structuredContent;
-  const catalogue = (await rpc(env,{jsonrpc:"2.0",id:600,method:"tools/list"})).json.result.tools;
+  const listed = await rpc(env,{jsonrpc:"2.0",id:600,method:"tools/list"});
+  const catalogue = listed.json.result.tools;
+  assert.equal(listed.headers.get("x-sms-toolset-hash"),s.toolset_hash);
+  assert.equal(stats.headers.get("x-sms-toolset-hash"),s.toolset_hash);
+  const failed = await rpc(env,{jsonrpc:"2.0",id:601,method:"tools/call",params:{name:"unknown",arguments:{}}});
+  assert.equal(failed.headers.get("x-sms-toolset-hash"),s.toolset_hash);
+  assert.equal(failed.json.result.isError,true);
+  const unauth = await rpc(env,{jsonrpc:"2.0",id:602,method:"tools/list"},{token:null});
+  assert.equal(unauth.headers.get("x-sms-toolset-hash"),null);
   assert.equal(s.toolset_version,"0.8.0");
   assert.equal(s.toolset_hash,await catalogueHash(catalogue));
   assert.deepEqual(s.tool_names,catalogue.map(t=>t.name).sort());

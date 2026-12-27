@@ -29,7 +29,7 @@ const KEYGEN_BIN = path.resolve(__dirname, "../src/keygen.mjs");
  * Local mock Shared Memory HTTP MCP server that records every raw HTTP request body
  * and implements put / search (word-AND FTS emulation) / get / stats.
  */
-async function startMockRemoteServer({ token = "test-write-token-0123456789abcdef0123456789", catalogue = () => TOOLS } = {}) {
+async function startMockRemoteServer({ token = "test-write-token-0123456789abcdef0123456789", catalogue = () => TOOLS, advertiseHash = false, failList = () => false } = {}) {
   const items = new Map();
   const capturedBodies = [];
 
@@ -55,6 +55,7 @@ async function startMockRemoteServer({ token = "test-write-token-0123456789abcde
 
     const msg = JSON.parse(rawBody);
     const { id, method, params } = msg;
+    if (advertiseHash) res.setHeader("X-SMS-Toolset-Hash", await (await import("../src/catalogue.mjs")).catalogueHash(catalogue()));
 
     if (method === "initialize") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -74,7 +75,7 @@ async function startMockRemoteServer({ token = "test-write-token-0123456789abcde
 
     if (method === "tools/list") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: catalogue() } }));
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: failList() ? null : catalogue() } }));
       return;
     }
 
@@ -787,107 +788,120 @@ test("keygen script prints a valid 64-char hex 256-bit key", async () => {
   assert.match(stdout.trim(), /^[0-9a-f]{64}$/);
 });
 
-test("stdio refresh notices actual catalogue changes, ignores reorder, and refuses E2E unknown tools", async () => {
+
+async function testStdio(proxy, timeoutMs=1000) {
   const { PassThrough } = await import("node:stream");
   const { serveStdio } = await import("../src/stdio.mjs");
-  const { catalogueHash } = await import("../src/catalogue.mjs");
-  assert.equal(await catalogueHash(TOOLS), await catalogueHash([...TOOLS].reverse()));
-  assert.notEqual(await catalogueHash(TOOLS), await catalogueHash(TOOLS.map(t => ({...t, description: t.description+"!"}))));
-  let catalog = TOOLS;
-  const mock = await startMockRemoteServer({ catalogue: () => catalog });
-  const input = new PassThrough(), output = new PassThrough(), error = new PassThrough();
-  const messages = [];
-  let buffer = "";
-  output.on("data", chunk => {
-    buffer += chunk.toString();
-    const lines = buffer.split("\n"); buffer = lines.pop();
-    for (const line of lines) if (line) messages.push(JSON.parse(line));
+  const input=new PassThrough(), output=new PassThrough(), error=new PassThrough();
+  error.resume();
+  const messages=[]; let buffer="", id=0;
+  output.on("data",chunk=>{
+    buffer+=chunk.toString();
+    const lines=buffer.split("\n");buffer=lines.pop();
+    for(const line of lines) if(line) messages.push(JSON.parse(line));
   });
-  const proxy = SharedMemoryProxy.fromEnv({SMS_URL:mock.url, SMS_TOKEN:mock.token});
-  const serving = serveStdio({proxy,input,output,error,refreshIntervalMs:20});
-  const send = msg => input.write(JSON.stringify({jsonrpc:"2.0",...msg})+"\n");
-  const until = async predicate => {
-    const end = Date.now()+2000;
-    while (!predicate()) {
-      if (Date.now()>end) throw Error("Timed out waiting for catalogue");
-      await new Promise(resolve=>setTimeout(resolve,10));
+  const serving=serveStdio({proxy,input,output,error,timeoutMs});
+  async function rpc(method,params={}) {
+    const n=++id;
+    input.write(JSON.stringify({jsonrpc:"2.0",id:n,method,params})+"\n");
+    const end=Date.now()+2000;
+    while(!messages.some(m=>m.id===n)) {
+      if(Date.now()>end) throw Error("RPC timed out");
+      await new Promise(r=>setTimeout(r,5));
     }
-  };
+    return messages.find(m=>m.id===n);
+  }
+  const init=await rpc("initialize",{protocolVersion:"2026-07-28"});
+  assert.equal(init.result.protocolVersion,"2025-03-26");
+  assert.equal(init.result.capabilities.tools.listChanged,true);
+  input.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+  return {rpc, messages, async close(){input.end();await serving.done;}};
+}
+
+test("event-driven stdio refresh only on changed header; no idle traffic or call replay", async ()=>{
+  const { catalogueHash }=await import("../src/catalogue.mjs");
+  assert.equal(await catalogueHash(TOOLS),await catalogueHash([...TOOLS].reverse()));
+  assert.notEqual(await catalogueHash(TOOLS),await catalogueHash(TOOLS.map(t=>({...t,description:t.description+"!"}))));
+  let catalog=TOOLS, fail=false;
+  const mock=await startMockRemoteServer({catalogue:()=>catalog,advertiseHash:true,failList:()=>fail});
+  const proxy=SharedMemoryProxy.fromEnv({SMS_URL:mock.url,SMS_TOKEN:mock.token});
+  const host=await testStdio(proxy);
+  const count=method=>mock.capturedBodies.map(JSON.parse).filter(m=>m.method===method).length;
+  const notices=()=>host.messages.filter(m=>m.method==="notifications/tools/list_changed").length;
+  const use=async()=>{await host.rpc("tools/call",{name:"stats",arguments:{}});await host.rpc("ping");};
+  const newTool={name:"new_tool",description:"Additional read tool",inputSchema:{type:"object"},annotations:{readOnlyHint:true}};
   try {
-    send({id:1,method:"initialize",params:{protocolVersion:"2026-07-28"}});
-    send({method:"notifications/initialized"});
-    send({id:2,method:"tools/list"});
-    await until(()=>messages.some(m=>m.id===2));
-    assert.equal(messages.find(m=>m.id===1).result.protocolVersion,"2025-03-26");
-    assert.equal(messages.find(m=>m.id===1).result.capabilities.tools.listChanged,true);
-    catalog = [...TOOLS].reverse();
-    await new Promise(resolve=>setTimeout(resolve,70));
-    assert.equal(messages.filter(m=>m.method==="notifications/tools/list_changed").length,0);
-    catalog = [...TOOLS,{name:"new_tool",description:"Additional read tool",inputSchema:{type:"object"},annotations:{readOnlyHint:true}}];
-    await until(()=>messages.some(m=>m.method==="notifications/tools/list_changed"));
-    send({id:3,method:"tools/list"});
-    await until(()=>messages.some(m=>m.id===3));
-    assert.equal(messages.find(m=>m.id===3).result.tools.at(-1).name,"new_tool");
-    send({id:4,method:"tools/call",params:{name:"new_tool",arguments:{query:"dummy"}}});
-    await until(()=>messages.some(m=>m.id===4));
-    assert.deepEqual(messages.find(m=>m.id===4).result.structuredContent,{received:{query:"dummy"}});
-    const e2e = SharedMemoryProxy.fromEnv({SMS_URL:mock.url,SMS_TOKEN:mock.token,SMS_E2E_KEY:generateKeyHex()});
-    const supported = await e2e.discoverTools(AbortSignal.timeout(1000));
-    assert.ok(!supported.some(t=>t.name==="new_tool"||t.name==="sms_handoff"));
-    const beforeE2e = mock.capturedBodies.length;
-    await assert.rejects(()=>e2e.callTool("new_tool",{}),/Unknown/);
-    assert.equal(mock.capturedBodies.length,beforeE2e);
-    const found = messages.filter(m=>m.method==="notifications/tools/list_changed").length;
-    catalog = null; // malformed response: retain last good registry
-    await new Promise(resolve=>setTimeout(resolve,70));
-    assert.equal(messages.filter(m=>m.method==="notifications/tools/list_changed").length,found);
-    assert.ok(proxy.catalogue.some(t=>t.name==="new_tool"));
-    catalog = [...TOOLS,{name:"new_tool",description:"Additional read tool",inputSchema:{type:"object",properties:{query:{type:"string"}},required:["query"]},annotations:{readOnlyHint:true}}];
-    await until(()=>messages.filter(m=>m.method==="notifications/tools/list_changed").length===found+1);
-    assert.deepEqual(proxy.catalogue.find(t=>t.name==="new_tool").inputSchema.required,["query"]);
-    catalog = TOOLS;
-    await until(()=>messages.filter(m=>m.method==="notifications/tools/list_changed").length===found+2);
+    await host.rpc("tools/list"); assert.equal(count("tools/list"),1);
+    catalog=[...TOOLS].reverse();
+    await use(); assert.equal(count("tools/list"),1);assert.equal(notices(),0);
+    catalog=[...TOOLS,newTool];
+    const idle=mock.capturedBodies.length;
+    await new Promise(r=>setTimeout(r,70));
+    assert.equal(mock.capturedBodies.length,idle);
+    const calls=count("tools/call");
+    fail=true;await use();assert.equal(count("tools/list"),2);assert.equal(notices(),0);
     assert.ok(!proxy.catalogue.some(t=>t.name==="new_tool"));
-    const beforeRemove = mock.capturedBodies.length;
+    fail=false;await use();assert.equal(count("tools/list"),3);assert.equal(notices(),1);
+    assert.equal(count("tools/call"),calls+2);
+    assert.equal((await host.rpc("tools/list")).result.tools.at(-1).name,"new_tool");
+    assert.equal(count("tools/list"),3); // event-triggered list uses just-fetched catalogue
+    assert.deepEqual((await host.rpc("tools/call",{name:"new_tool",arguments:{query:"dummy"}})).result.structuredContent,{received:{query:"dummy"}});
+    catalog=[...TOOLS,{...newTool,inputSchema:{type:"object",properties:{query:{type:"string"}},required:["query"]}}];
+    await use();assert.equal(count("tools/list"),4);assert.equal(notices(),2);
+    assert.deepEqual(proxy.catalogue.find(t=>t.name==="new_tool").inputSchema.required,["query"]);
+    catalog=TOOLS;await use();assert.equal(count("tools/list"),5);assert.equal(notices(),3);
+    const beforeRemove=mock.capturedBodies.length;
     await assert.rejects(()=>proxy.callTool("new_tool",{}),/Unknown/);
     assert.equal(mock.capturedBodies.length,beforeRemove);
-  } finally {
-    input.end();
-    await serving.done;
-    await mock.close();
-  }
+  } finally {await host.close();await mock.close();}
 });
 
-test("refresh timeout keeps baseline, prevents overlap, and stops on stdin close", async () => {
-  const { PassThrough } = await import("node:stream");
-  const { serveStdio } = await import("../src/stdio.mjs");
-  const input = new PassThrough(), output = new PassThrough(), error = new PassThrough();
-  output.resume(); error.resume();
-  let active=0, maximum=0, calls=0, aborted=0;
-  const fetchImpl = (_url,{signal}) => new Promise((_resolve,reject) => {
-    calls++; active++; maximum=Math.max(maximum,active);
-    const abort=()=>{active--;aborted++;reject(signal.reason ?? new Error("aborted"));};
-    if (signal.aborted) abort(); else signal.addEventListener("abort",abort,{once:true});
-  });
-  const proxy = SharedMemoryProxy.fromEnv({SMS_URL:"http://127.0.0.1:1/mcp",SMS_TOKEN:"dummy"}, {fetchImpl});
-  const serving=serveStdio({proxy,input,output,error,refreshIntervalMs:10,timeoutMs:40});
-  input.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
-  input.write(JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})+"\n");
-  const until=async predicate=>{
-    const end=Date.now()+2000;
-    while(!predicate()){if(Date.now()>end)throw new Error("timeout");await new Promise(r=>setTimeout(r,5));}
-  };
+test("hidden E2E changes do not notify; legacy manual tools/list still works",async()=>{
+  let catalog=TOOLS;
+  const mock=await startMockRemoteServer({catalogue:()=>catalog,advertiseHash:true});
+  const proxy=SharedMemoryProxy.fromEnv({SMS_URL:mock.url,SMS_TOKEN:mock.token,SMS_E2E_KEY:generateKeyHex()});
+  const host=await testStdio(proxy);
+  try{
+    await host.rpc("tools/list");
+    catalog=[...TOOLS,{name:"unknown_write",description:"Unknown write",inputSchema:{type:"object"},annotations:{readOnlyHint:false}}];
+    await host.rpc("tools/call",{name:"stats",arguments:{}});await host.rpc("ping");
+    assert.equal(mock.capturedBodies.map(JSON.parse).filter(m=>m.method==="tools/list").length,2);
+    assert.ok(!host.messages.some(m=>m.method==="notifications/tools/list_changed"));
+    assert.ok(!proxy.catalogue.some(t=>["unknown_write","sms_handoff"].includes(t.name)));
+    const before=mock.capturedBodies.length;
+    await assert.rejects(()=>proxy.callTool("unknown_write",{}),/Unknown/);
+    assert.equal(mock.capturedBodies.length,before);
+    await host.rpc("tools/call",{name:"stats",arguments:{}});await host.rpc("ping");
+    assert.equal(mock.capturedBodies.map(JSON.parse).filter(m=>m.method==="tools/list").length,2);
+  }finally{await host.close();await mock.close();}
+  catalog=TOOLS;
+  const old=await startMockRemoteServer({catalogue:()=>catalog});
+  const legacy=SharedMemoryProxy.fromEnv({SMS_URL:old.url,SMS_TOKEN:old.token});
+  const h=await testStdio(legacy);
   try {
-    await until(()=>aborted>=1 && active===1);
-    assert.deepEqual(proxy.catalogue,TOOLS);
-    assert.equal(maximum,1);
-  } finally {
-    input.end();
-    await serving.done;
-  }
-  await until(()=>active===0);
-  assert.equal(aborted,calls);
-  const closedCalls=calls;
-  await new Promise(r=>setTimeout(r,60));
-  assert.equal(calls,closedCalls);
+    await h.rpc("tools/list");
+    catalog=TOOLS.filter(t=>t.name!=="delete");
+    await h.rpc("tools/call",{name:"stats",arguments:{}});await h.rpc("ping");
+    assert.equal(old.capturedBodies.map(JSON.parse).filter(m=>m.method==="tools/list").length,1);
+    assert.ok(!(await h.rpc("tools/list")).result.tools.some(t=>t.name==="delete"));
+    assert.equal(old.capturedBodies.map(JSON.parse).filter(m=>m.method==="tools/list").length,2);
+  }finally{await h.close();await old.close();}
+});
+
+test("refresh has a bounded timeout and no background retries",async()=>{
+  let calls=0,aborted=0;
+  const fetchImpl=(_url,{signal})=>new Promise((_resolve,reject)=>{
+    calls++;
+    const abort=()=>{aborted++;reject(signal.reason ?? new Error("aborted"));};
+    if(signal.aborted)abort();else signal.addEventListener("abort",abort,{once:true});
+  });
+  const proxy=SharedMemoryProxy.fromEnv({SMS_URL:"http://127.0.0.1:1/mcp",SMS_TOKEN:"dummy"},{fetchImpl});
+  const host=await testStdio(proxy,40);
+  try{
+    assert.deepEqual((await host.rpc("tools/list")).result.tools,TOOLS);
+    assert.equal(calls,1);assert.equal(aborted,1);
+    await new Promise(r=>setTimeout(r,80));assert.equal(calls,1);
+    await host.rpc("tools/list");assert.equal(calls,2);assert.equal(aborted,2);
+  }finally{await host.close();}
+  await new Promise(r=>setTimeout(r,60));assert.equal(calls,2);
 });
