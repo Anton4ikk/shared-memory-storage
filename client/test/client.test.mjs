@@ -789,7 +789,7 @@ test("keygen script prints a valid 64-char hex 256-bit key", async () => {
 });
 
 
-async function testStdio(proxy, timeoutMs=1000) {
+async function testStdio(proxy, timeoutMs=1000, now=Date.now) {
   const { PassThrough } = await import("node:stream");
   const { serveStdio } = await import("../src/stdio.mjs");
   const input=new PassThrough(), output=new PassThrough(), error=new PassThrough();
@@ -800,7 +800,7 @@ async function testStdio(proxy, timeoutMs=1000) {
     const lines=buffer.split("\n");buffer=lines.pop();
     for(const line of lines) if(line) messages.push(JSON.parse(line));
   });
-  const serving=serveStdio({proxy,input,output,error,timeoutMs});
+  const serving=serveStdio({proxy,input,output,error,timeoutMs,now});
   async function rpc(method,params={}) {
     const n=++id;
     input.write(JSON.stringify({jsonrpc:"2.0",id:n,method,params})+"\n");
@@ -825,7 +825,8 @@ test("event-driven stdio refresh only on changed header; no idle traffic or call
   let catalog=TOOLS, fail=false;
   const mock=await startMockRemoteServer({catalogue:()=>catalog,advertiseHash:true,failList:()=>fail});
   const proxy=SharedMemoryProxy.fromEnv({SMS_URL:mock.url,SMS_TOKEN:mock.token});
-  const host=await testStdio(proxy);
+  let now=1000;
+  const host=await testStdio(proxy,1000,()=>now);
   const count=method=>mock.capturedBodies.map(JSON.parse).filter(m=>m.method===method).length;
   const notices=()=>host.messages.filter(m=>m.method==="notifications/tools/list_changed").length;
   const use=async()=>{await host.rpc("tools/call",{name:"stats",arguments:{}});await host.rpc("ping");};
@@ -853,6 +854,9 @@ test("event-driven stdio refresh only on changed header; no idle traffic or call
     const beforeRemove=mock.capturedBodies.length;
     await assert.rejects(()=>proxy.callTool("new_tool",{}),/Unknown/);
     assert.equal(mock.capturedBodies.length,beforeRemove);
+    // If the host ignored an earlier notification, a later manual list must fetch again.
+    now+=6000;
+    await host.rpc("tools/list"); assert.equal(count("tools/list"),6);
   } finally {await host.close();await mock.close();}
 });
 

@@ -107,10 +107,10 @@ export function createJsonRpcHandler(proxy) {
   };
 }
 
-export function serveStdio({ proxy, input = process.stdin, output = process.stdout, error = process.stderr, timeoutMs = 5000 }) {
+export function serveStdio({ proxy, input = process.stdin, output = process.stdout, error = process.stderr, timeoutMs = 5000, now = Date.now }) {
   const handleMessage = createJsonRpcHandler(proxy);
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
-  let ready = false, listed = false, closed = false, reuseNextList = false;
+  let ready = false, listed = false, closed = false, reuseListUntil = 0;
   let controller;
   const refresh = async ({notify = false} = {}) => {
     if (closed || !proxy.discoverTools) return;
@@ -125,7 +125,7 @@ export function serveStdio({ proxy, input = process.stdin, output = process.stdo
           output.write(JSON.stringify({
             jsonrpc: "2.0", method: "notifications/tools/list_changed",
           }) + "\n");
-          reuseNextList = true;
+          reuseListUntil = now() + 5000;
         }
       }
     } catch {
@@ -163,10 +163,10 @@ export function serveStdio({ proxy, input = process.stdin, output = process.stdo
       try {
         if (parsed?.method === "notifications/initialized") ready = true;
         if (parsed?.method === "tools/list") {
-          if (!reuseNextList) await refresh();
-          reuseNextList = false;
+          if (!reuseListUntil || now() > reuseListUntil) await refresh();
+          reuseListUntil = 0;
         } else if (parsed?.method === "tools/call") {
-          reuseNextList = false;
+          reuseListUntil = 0;
         }
         const before = proxy.remote?.observedSequence;
         const response = await handleMessage(parsed);
