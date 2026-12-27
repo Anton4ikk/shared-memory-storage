@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,8 +17,7 @@ const ORIGINAL = Buffer.from(Array.from({ length: 70000 }, (_, i) => i % 251));
 const NOTE = Buffer.from("legacy note for migration");
 const UPDATED = Buffer.from("new file version".repeat(5000));
 
-function start(persist) {
-  const modulesRoot = fileURLToPath(new URL("../src/", import.meta.url));
+function start(persist, modulesRoot = fileURLToPath(new URL("../src/", import.meta.url))) {
   // Keep the entry point first and include new source modules as the Worker grows.
   const entry = join(modulesRoot, "worker.js");
   const dependencies = readdirSync(modulesRoot, { recursive: true, withFileTypes: true })
@@ -37,8 +36,8 @@ function start(persist) {
   }));
 }
 
-async function withWorker(persist, callback) {
-  const mf = start(persist);
+async function withWorker(persist, callback, modulesRoot) {
+  const mf = start(persist, modulesRoot);
   try {
     return await callback(mf);
   } finally {
@@ -261,5 +260,56 @@ test("actual workerd top and delete compact R2 and D1 histories after restart", 
     assert.equal(stats.r2_payload_bytes,0);
     assert.equal(stats.d1_payload_bytes,0);
     assert.equal(stats.pending_r2_objects,0);
+  });
+});
+
+test("remote catalogue change across actual workerd deployments notifies once and preserves the RPC", {timeout: 60000}, async (t) => {
+  const persist = await mkdtemp(join(tmpdir(),"sms-workerd-catalogue-"));
+  const oldRoot = await mkdtemp(join(tmpdir(),"sms-worker-old-catalogue-"));
+  t.after(async()=>{ await rm(persist,{recursive:true,force:true}); await rm(oldRoot,{recursive:true,force:true}); });
+  await cp(fileURLToPath(new URL("../src/",import.meta.url)),oldRoot,{recursive:true});
+  const oldPath = join(oldRoot,"worker.js");
+  const source = await readFile(oldPath,"utf8");
+  const oldSource = source.replace("Short human-readable name for the note or file.","Earlier form of the tool description.");
+  assert.notEqual(source,oldSource);
+  await writeFile(oldPath,oldSource);
+  const headers = { "Content-Type":"application/json", Accept:"application/json, text/event-stream", Authorization:"Bearer "+WRITER };
+  let session, oldHash;
+  async function send(mf, method, params={}, extra={}) {
+    return mf.dispatchFetch("http://localhost/mcp",{method:"POST",headers:{...headers,...extra},body:JSON.stringify({jsonrpc:"2.0",id:9,method,params})});
+  }
+  await withWorker(persist,async mf=>{
+    const init=await send(mf,"initialize",{protocolVersion:"2025-11-25"});
+    session=init.headers.get("mcp-session-id");
+    oldHash=init.headers.get("x-sms-toolset-hash");
+    assert.ok(session);
+    assert.equal((await init.json()).result.capabilities.tools.listChanged,true);
+    const list=await send(mf,"tools/list",{},{"mcp-session-id":session});
+    assert.equal(list.headers.get("x-sms-toolset-hash"),oldHash);
+    assert.ok((await list.json()).result.tools);
+    const db=await mf.getD1Database("DB");
+    assert.equal(await db.prepare("SELECT name FROM sqlite_master WHERE name='sms_catalogue_receipts'").first(),null);
+  },oldRoot);
+  await withWorker(persist,async mf=>{
+    const r=await send(mf,"tools/call",{name:"put",arguments:{name:"once.txt",text:"once"}},{"mcp-session-id":session});
+    assert.equal(r.status,200);
+    assert.notEqual(r.headers.get("x-sms-toolset-hash"),oldHash);
+    assert.match(r.headers.get("content-type"),/text\/event-stream/);
+    const events=(await r.text()).split("\n\n").filter(Boolean).map(block=>JSON.parse(block.split("\n").find(x=>x.startsWith("data: ")).slice(6)));
+    assert.equal(events[0].method,"notifications/tools/list_changed");
+    assert.equal(events[1].id,9);
+    assert.ok(events[1].result.structuredContent.id);
+    const list=await send(mf,"tools/list",{},{"mcp-session-id":session});
+    assert.ok((await list.json()).result.tools);
+    const ping=await send(mf,"ping",{},{"mcp-session-id":session});
+    assert.equal((await ping.json()).id,9);
+    const db=await mf.getD1Database("DB");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sms_catalogue_receipts").first()).n,1);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM items").first()).n,1);
+    assert.deepEqual(await migrationMarkers(db),[1,2,3,4],"receipt table does not raise storage schema version");
+  });
+  await withWorker(persist,async mf=>{
+    const ping=await send(mf,"ping",{},{"mcp-session-id":session});
+    assert.equal((await ping.json()).id,9,"old session receipt survives restart");
   });
 });

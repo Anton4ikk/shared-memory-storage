@@ -15,8 +15,8 @@ Shared Memory Storage (SMS) is an MCP server for notes, files and project handof
 ## Features
 
 - **Cloudflare deployment:** Workers Free, D1 and R2 Standard require no VPS or custom domain. R2 requires billing details and may incur overage charges. See [allowances and billing](docs/cloudflare-costs.md).
-- **Tool discovery:** MCP descriptions distinguish SMS ("общая память") from a model's private memory. The [local adapter detects catalogue changes](docs/smart-tool-refresh.md); some hosts also need an [explicit instruction](docs/connect-agents.md#make-agents-recognize-shared-memory).
-- **Client compatibility:** stateless Streamable HTTP with a fixed Bearer token, or the local stdio adapter.
+- **Tool discovery:** MCP descriptions distinguish SMS ("общая память") from a model's private memory. The [Worker and local adapter notify compatible clients on catalogue changes](docs/smart-tool-refresh.md); some hosts also need an [explicit instruction](docs/connect-agents.md#make-agents-recognize-shared-memory).
+- **Client compatibility:** Streamable HTTP with a fixed Bearer token, or the local stdio adapter.
 - **Self-hosted storage:** everything runs in your account. No SMS-operated backend, central account, telemetry service or embedding API.
 - **Automatic deployment:** optional Cloudflare Builds integration for your repository's main branch. Compatible D1 migrations apply on the next authenticated storage call. [Setup](docs/cloudflare-updates.md).
 - **Files and notes:** keep original bytes and [version history](docs/edit-history.md), with compact deltas for small changes.
