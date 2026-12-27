@@ -555,7 +555,7 @@ test("soft warnings and hard safety caps for D1 and R2 + stats accuracy", async 
   assert.equal(failed.json.result.isError,true);
   const unauth = await rpc(env,{jsonrpc:"2.0",id:602,method:"tools/list"},{token:null});
   assert.equal(unauth.headers.get("x-sms-toolset-hash"),null);
-  assert.equal(s.toolset_version,"0.8.0");
+  assert.equal(s.toolset_version,"0.9.0");
   assert.equal(s.toolset_hash,await catalogueHash(catalogue));
   assert.deepEqual(s.tool_names,catalogue.map(t=>t.name).sort());
   assert.equal(await catalogueHash(catalogue),await catalogueHash([...catalogue].reverse()));
@@ -1148,4 +1148,81 @@ test("concurrent edit and deletion cannot both commit at same revision; R2 clean
   assert.equal(env.BUCKET._store.size,2);
   assert.equal(result(await callTool(env,"delete",args)).cleanup_pending,false);
   assert.equal(env.BUCKET._store.size,0);
+});
+
+test("remote MCP announces changed catalogue once on actual use without touching fresh or legacy sessions", async () => {
+  const { makeToolSession } = await import("../src/tool-notifications.js");
+  const env = makeEnv();
+  const accept = "application/json, text/event-stream";
+  const send = (method, opts = {}, params = {}) => rpc(env, {jsonrpc:"2.0", id:47, method, params}, opts);
+  const init = await send("initialize", {headers:{accept}}, {protocolVersion:"2025-11-25"});
+  assert.equal(init.json.result.capabilities.tools.listChanged,true);
+  const session = init.headers.get("mcp-session-id");
+  assert.match(session,/^sms1\.[a-f0-9]{64}\.[a-f0-9]{32}\.[a-f0-9]{64}$/);
+  assert.notEqual((await send("initialize",{headers:{accept}})).headers.get("mcp-session-id"), session);
+  const legacy = await send("initialize");
+  assert.equal(legacy.headers.get("mcp-session-id"),null);
+  assert.deepEqual(legacy.json.result.capabilities.tools,{});
+  assert.equal((await send("initialize",{headers:{accept:"application/json, text/event-stream;q=0"}})).headers.get("mcp-session-id"),null);
+
+  const table = () => env.DB._db.prepare("SELECT name FROM sqlite_master WHERE name='sms_catalogue_receipts'").get();
+  const fresh = await send("ping", {headers:{accept,"mcp-session-id":session}});
+  assert.equal(fresh.json.id,47);
+  assert.equal(table(),undefined,"fresh discovery and ping use no receipt storage");
+
+  // A legitimately issued session from a previous Worker release.
+  const stale = await makeToolSession("a".repeat(64),WRITE_TOKEN);
+  const staleOpts = {headers:{accept,"mcp-session-id":stale}};
+  const bad = await send("ping",{headers:{accept,"mcp-session-id":stale.slice(0,-1)+(stale.endsWith("a")?"b":"a")}});
+  assert.equal(bad.json.id,47);
+  const wrongRole = await send("ping",{...staleOpts,token:READ_TOKEN});
+  assert.equal(wrongRole.json.id,47);
+  const noAuth = await send("ping",{...staleOpts,token:null});
+  assert.equal(noAuth.status,401);
+  assert.equal(table(),undefined,"invalid hints cannot create receipts");
+  const jsonOnly = await send("ping",{headers:{accept:"application/json","mcp-session-id":stale}});
+  assert.equal(jsonOnly.json.id,47);
+  assert.equal(table(),undefined);
+
+  // The actual tool call runs once; one of the concurrent responses carries
+  // a notification (before its matching successful JSON-RPC result).
+  const pair = await Promise.all([
+    send("ping",staleOpts),
+    send("ping",staleOpts),
+  ]);
+  const notified = pair.filter(r=>r.headers.get("content-type").includes("text/event-stream"));
+  assert.equal(notified.length,1);
+  assert.equal(notified[0].headers.get("x-sms-toolset-hash"),init.headers.get("x-sms-toolset-hash"));
+  const events = notified[0].text.split("\n\n").filter(Boolean).map(block=>JSON.parse(block.split("\n").find(x=>x.startsWith("data: ")).slice(6)));
+  assert.deepEqual(events,[{jsonrpc:"2.0",method:"notifications/tools/list_changed"},{jsonrpc:"2.0",id:47,result:{}}]);
+  assert.equal((await send("ping",staleOpts)).json.id,47);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM sms_catalogue_receipts").get().n,1);
+  // New isolate / binding sees the durable receipt.
+  const restarted = {...env, DB:createMockD1(undefined,env.DB._db)};
+  assert.equal((await rpc(restarted,{jsonrpc:"2.0",id:99,method:"ping"},staleOpts)).json.id,99);
+
+  const listedStale = await makeToolSession("b".repeat(64),WRITE_TOKEN);
+  const listedOpts = {headers:{accept,"mcp-session-id":listedStale}};
+  assert.ok((await send("tools/list",listedOpts)).json.result.tools);
+  assert.equal((await send("ping",listedOpts)).json.id,47,"already discovered the new catalogue");
+});
+
+test("remote catalogue notification never replays writes and D1 receipt errors do not fail an RPC", async () => {
+  const { makeToolSession } = await import("../src/tool-notifications.js");
+  const env = makeEnv();
+  const accept = "application/json, text/event-stream";
+  const stale = await makeToolSession("c".repeat(64),WRITE_TOKEN);
+  const body={jsonrpc:"2.0",id:41,method:"tools/call",params:{name:"put",arguments:{name:"once.txt",text:"once"}}};
+  const r=await rpc(env,body,{headers:{accept,"mcp-session-id":stale}});
+  assert.match(r.headers.get("content-type"),/text\/event-stream/);
+  const events=r.text.split("\n\n").filter(Boolean).map(block=>JSON.parse(block.split("\n").find(x=>x.startsWith("data: ")).slice(6)));
+  assert.equal(events[0].method,"notifications/tools/list_changed");
+  assert.equal(events[1].id,41);
+  assert.ok(events[1].result.structuredContent.id);
+  assert.equal(env.DB._db.prepare("SELECT COUNT(*) AS n FROM items").get().n,1);
+
+  const badEnv = makeEnv({DB:{async batch(){throw new Error("unavailable");}}});
+  const failed = await rpc(badEnv,{jsonrpc:"2.0",id:42,method:"ping"},{headers:{accept,"mcp-session-id":stale}});
+  assert.equal(failed.status,200);
+  assert.deepEqual(failed.json,{jsonrpc:"2.0",id:42,result:{}});
 });

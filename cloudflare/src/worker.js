@@ -1,4 +1,5 @@
 import { catalogueHash } from "./catalogue.js";
+import { acceptsEvents, makeToolSession, observeToolCatalogue } from "./tool-notifications.js";
 import { CHECKPOINT_INTERVAL, MAX_DELTA_BYTES, reverseDelta, applyDelta } from "./delta.js";
 import { ensureSchema } from "./migrations.js";
 import { cloudflareUsage } from "./usage.js";
@@ -7,7 +8,7 @@ import { managementTools, listHeaviest, deleteEntry } from "./storage-management
 
 const SERVER_INFO = {
   name: "Shared Memory Storage (SMS)",
-  version: "0.8.0",
+  version: "0.9.0",
 };
 
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -339,10 +340,10 @@ async function authenticate(request, env) {
   const isRead = readToken !== null ? await constantTimeEqual(candidate, readToken) : false;
 
   if (isWrite) {
-    return { role: "write" };
+    return { role: "write", secret: candidate };
   }
   if (isRead) {
-    return { role: "read" };
+    return { role: "read", secret: candidate };
   }
 
   return {
@@ -1111,6 +1112,11 @@ async function authenticatedRpc(request, env, auth) {
     return new Response(null, { status: 202 });
   }
 
+  const deliver = async (response) => observeToolCatalogue({
+    request, response, db: env.DB, hash: await currentToolsetHash(),
+    secret: auth.secret, method,
+  });
+
   if (method === "initialize") {
     const clientVersion =
       SUPPORTED_PROTOCOL_VERSIONS.has(params?.protocolVersion) ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION;
@@ -1119,27 +1125,30 @@ async function authenticatedRpc(request, env, auth) {
       id: id ?? null,
       result: {
         protocolVersion: clientVersion,
-        capabilities: { tools: {} },
+        capabilities: { tools: acceptsEvents(request) ? { listChanged: true } : {} },
         serverInfo: SERVER_INFO,
         instructions: SERVER_INSTRUCTIONS,
       },
-    });
+    }, 200, acceptsEvents(request) ? {
+      "Mcp-Session-Id": await makeToolSession(await currentToolsetHash(), auth.secret),
+      "Cache-Control": "no-store",
+    } : {});
   }
 
   if (method === "ping") {
-    return jsonResponse({
+    return deliver(jsonResponse({
       jsonrpc: "2.0",
       id: id ?? null,
       result: {},
-    });
+    }));
   }
 
   if (method === "tools/list") {
-    return jsonResponse({
+    return deliver(jsonResponse({
       jsonrpc: "2.0",
       id: id ?? null,
       result: { tools: TOOLS },
-    });
+    }));
   }
 
   if (method === "tools/call") {
@@ -1148,24 +1157,24 @@ async function authenticatedRpc(request, env, auth) {
     }
     try {
       const result = await handleToolCall(params, auth.role, env);
-      return jsonResponse({
+      return deliver(jsonResponse({
         jsonrpc: "2.0",
         id: id ?? null,
         result: {
           content: [{ type: "text", text: JSON.stringify(result) }],
           structuredContent: result,
         },
-      });
+      }));
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      return jsonResponse({
+      return deliver(jsonResponse({
         jsonrpc: "2.0",
         id: id ?? null,
         result: {
           content: [{ type: "text", text: errorMessage }],
           isError: true,
         },
-      });
+      }));
     }
   }
 
